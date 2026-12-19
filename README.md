@@ -484,6 +484,8 @@ mocked.
 - **[SECURITY.md](SECURITY.md)**: threat model and the preconditions you accept
   by running this unattended.
 - **[CHANGELOG.md](CHANGELOG.md)**: what changed, per release.
+- **[docs/releasing.md](docs/releasing.md)**: how a release is made, and its
+  SBOM, CBOM and AIBOM (CycloneDX 1.6) with the checksums.
 - **[assets/BRAND.md](assets/BRAND.md)**: the visual identity, if you are
   touching the artwork.
 

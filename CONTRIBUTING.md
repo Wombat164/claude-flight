@@ -28,7 +28,8 @@ You can also run the gates by hand anytime:
 
 ```sh
 ci/leak-check.sh          # secret + estate-identifier scan
-ci/check-scaffolding.sh   # required files / SPDX / README sections
+ci/check-scaffolding.sh   # required files / SPDX / README sections / bom inventories
+python3 tools/bom.py check  # crypto + runtime-AI inventories complete (also run by the above)
 ```
 
 ## Tests
@@ -42,7 +43,7 @@ FLIGHT_LIVE_CLAUDE=1 \
 ```
 
 CI runs lint (shellcheck), the leak + scaffolding gates, the unit/integration/live
-suites across Ubuntu/Debian/Fedora (Alpine + macOS best-effort). Keep it green.
+suites (and `tools/bom.py check`) across Ubuntu/Debian/Fedora (Alpine + macOS best-effort). Keep it green.
 
 Shell style: `shellcheck --severity=warning` clean, `set -uo pipefail`, ASCII only.
 

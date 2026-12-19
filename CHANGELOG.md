@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Releases now carry three bills of materials, CycloneDX 1.6 JSON: an SBOM, a
+  CBOM (cryptography) and an AIBOM (runtime AI), listed in the release
+  checksums. `tools/bom.py check` keeps the inventories complete in CI and in
+  `ci/check-scaffolding.sh`; the release steps are in `docs/releasing.md`
+  (the project ships no cryptography and calls no AI service itself, so the
+  CBOM and AIBOM say so).
+
+### Changed
+
+- CI: a newer push to a pull request cancels the older run, every job has a
+  timeout, actions are pinned by commit hash and checkouts keep no
+  credentials. Branch pushes run CI on `main`, `dev` and tags only (pull
+  requests run on their own), and a merge group runs it too. Job names are
+  unchanged.
+
 ## [0.2.0] - 2026-07-28
 
 Cold start now survives. The watchdog could keep an existing session alive but

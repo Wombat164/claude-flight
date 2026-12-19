@@ -10,3 +10,6 @@ state/
 
 # Quartz build scratch (framework is fetched, not vendored -- see wiki/README.md)
 .quartz-build/
+
+# Python bytecode (tools/bom.py)
+__pycache__/
