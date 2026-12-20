@@ -5,10 +5,8 @@
 <h1 align="center">claude-flight</h1>
 
 <p align="center">
-  Keep a remote-controllable <b>Claude Code</b> session alive and self-heal it:
-  an unattended watchdog that approves routine permission gates and <b>holds
-  catastrophic ones</b>.<br>
-  A power tool with a real footgun: read <a href="SECURITY.md">SECURITY.md</a> first.
+  Keep a headless, remote-controlled <b>Claude Code</b> session reachable,
+  and be told when it is not.
 </p>
 
 <p align="center">
@@ -29,26 +27,29 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-> [!WARNING]
-> **Read before you install.** flight-doctor **auto-approves shell commands an
-> LLM proposes**, holding back only what matches a *denylist you must complete
-> for your own environment*. A denylist is never complete. Do not point this at a
-> host, account, or data you cannot afford to lose. Read [SECURITY.md](SECURITY.md)
-> first. Auto-approval is a convenience for unattended operation, **not** a
-> security boundary.
+> [!NOTE]
+> **What this is for, since 0.3.0.** Claude Code now reconnects Remote Control
+> by itself, resumes conversations, and decides routine permissions in its own
+> auto mode. This project used to do those from the outside. What is left is
+> the part a headless box still needs: start the session, notice when it has
+> become unreachable, restart it when that helps, and tell you when it does not.
+> Answering permission prompts by reading the screen is **off by default** and
+> will be removed; see [SECURITY.md](SECURITY.md) before you turn it on.
 
 **FLIGHT** (*Failsafe Liveness & Idle Guardian for Headless Terminals*) is a
 persistent, remote-controllable **Claude Code** session you leave running on an
 always-on box and reach from your phone or laptop while travelling.
 **`flight-doctor`** is its self-healing watchdog.
 
-You run `claude --remote-control` inside `tmux` on a server. That session can
-silently degrade in ways the built-in auto-reconnect does not cover: the Remote
-Control websocket drops after a long idle, a tool call wedges, a spinner stalls,
-a permission gate blocks forever, the API has an outage, or your credentials
-expire. `flight-doctor` is a small, dependency-light Bash script (run every ~60s
-by a systemd timer) that detects each of these and takes the *right* action,
-including refusing to act when a restart would not help.
+You run `claude --remote-control` inside `tmux` on a server. Remote Control is
+then the only way in, so when it is the thing that broke, you learn it by
+absence. Claude Code ends the connection after about half an hour without
+reaching its server, and starts with Remote Control off when the login has
+expired; on a headless box nobody is there to type `/remote-control` or
+`/login`. `flight-doctor` is a Bash script (run every minute by a systemd
+timer) that sees those states from the host, restarts the session when a
+restart helps, refuses when it would not, and alerts your phone by another
+route.
 
 > Not affiliated with Anthropic. "Claude Code" is Anthropic's product; this is a
 > third-party operational wrapper around its CLI.
@@ -57,21 +58,19 @@ This is as much a documented **operational pattern** as a tool: the value is the
 detection model and the policy, and the script is a reference implementation you
 fork and adapt.
 
-### From copilot to pilot
+### What Claude Code does itself, and what is left
 
-An AI coding agent is a *copilot* when every action needs a human hand on the
-yoke. It edges toward *pilot*, acting on its own within a safe envelope, the
-way aviation autopilots earned trust: not by being smarter, but by **envelope
-protection**. Hard limits it cannot cross, and a human it pages when something
-nears the edge. flight-doctor is that envelope for an unattended Claude Code
-session: routine actions proceed, catastrophic ones are held for a human, and the
-agent is restarted or stood down when continuing would do harm. The guardrails
-are what *buy* the autonomy.
+| Need | Today |
+|---|---|
+| Reconnect after sleep or a network drop | Claude Code |
+| Continue the same conversation | Claude Code (`--resume`); the launcher pins the id |
+| Routine permission decisions | Claude Code: auto mode and permission rules, from the command itself |
+| Start after a reboot or a crash | this project (a launcher and a timer) |
+| Notice a dead channel or an expired login on a box nobody watches | this project |
+| Tell you, by a route that is not the broken channel | this project |
+| Decline to restart into an outage or a login wall; stop a restart loop | this project |
 
-They buy it; they do not guarantee it. A denylist narrows the envelope; it is
-not a certificate of safe flight (this project shipped, and then fixed, denylist
-bypasses). Treat the autonomy as *earned and bounded*, and read
-[SECURITY.md](SECURITY.md) before you trust it unattended.
+If you sit at the machine, you do not need this.
 
 ---
 
@@ -79,8 +78,7 @@ bypasses). Treat the autonomy as *earned and bounded*, and read
 
 It's a dependency-light Bash script run every ~60s. Install by picking a
 [deployment profile](#deployment-profiles), then following the
-[install steps](#install). **Read [SECURITY.md](SECURITY.md) first**, because it
-auto-approves commands. Once running,
+[install steps](#install). Once running,
 `flight-doctor --selftest` reports health + TUI/upgrade drift:
 
 ```text
@@ -113,8 +111,8 @@ has to notice and fix. `flight-doctor` is the missing watchdog:
 
 - It tells a **silent idle RC drop** (process alive, websocket dead) apart from
   a real **API outage**, and only restarts in the first case.
-- It auto-approves **routine** permission gates so unattended work proceeds, but
-  **holds catastrophic ones** for a human.
+- It reports a permission gate that **looks catastrophic** and leaves every gate
+  to you (answering routine ones from the screen is opt-in and going away).
 - It detects **auth/billing failures** and escalates them instead of pointlessly
   restarting into the same wall.
 - It has a **circuit breaker** so a flapping channel cannot become a restart loop.
@@ -190,7 +188,7 @@ is the watchdog the official feature lacks.
 | API reachable? | one `curl` to the API (any HTTP status = up; only a timeout/000 = down) | distinguishes an idle drop (restart helps) from an outage (restart thrashes) |
 | Which process to act on | `pgrep -f "claude --remote-control <name>"` filtered by `comm=claude` | a bare cmdline match can hit an editor/grep/this script; the comm filter prevents killing the wrong pid |
 | Wedged / stalled | no child process + flat CPU + frozen pane frame over a short interval | only acts when genuinely stuck, not merely slow |
-| Catastrophic command at a gate | regex over a **wrap-joined** pane capture (`tmux ... -J`) | joining wrapped rows stops a long command from hiding a dangerous token across a line break |
+| Catastrophic command at a gate | the denylist over the gate's own request, read row by row and with its rows joined | a command wrapped over two rows matches no single row |
 
 ### Recovery state machine (in order, first match wins)
 
@@ -198,8 +196,8 @@ is the watchdog the official feature lacks.
    so a reboot does not inherit a stale one.
 2. **Session missing** -> relaunch, detached into its own scope. Counted toward
    the breaker; at the cap it stops relaunching and escalates once.
-3. **Trust prompt** -> accept.
-4. **Routine permission gate** -> approve, so unattended work continues.
+3. **Trust prompt** -> answered by reading which option is highlighted, or held.
+4. **Routine permission gate** -> left to you (answered only with `FLIGHT_APPROVE=pane`).
 5. **Catastrophic gate** (denylist) -> HOLD, alert, never auto-approve.
 6. **Auth / credential / billing failure** -> HOLD, alert. A restart cannot fix
    an expired credential.
@@ -222,8 +220,12 @@ Every kill+resume and every relaunch is gated by:
 
 ### Safety model
 
-The default policy is **"routine yes, catastrophic no"**: anything *not* on the
-catastrophic denylist is auto-approved. The denylist (`MUTATION_RE`) covers
+By default the watchdog answers **no** permission gate. It reports one that
+matches the catastrophic denylist, so you know a dangerous request is waiting.
+With `FLIGHT_APPROVE=pane` it also answers routine gates by reading the screen
+([how](wiki/content/explanation/menu-model.md)); that mode approved requests it
+could not fully see until an independent review, and it is kept only for
+setups that cannot use Claude Code's own permission rules. The denylist (`MUTATION_RE`) covers
 system-root `rm -rf`, load-bearing home dirs (`.ssh`, repos, config), cluster
 teardown (k3s/cilium/helm/`kubectl delete namespace|node|pv|pvc`), host power,
 disk/filesystem ops, network-lockout (`ufw`/`iptables`/`nft`), cloud-infra

@@ -57,12 +57,18 @@ nothing about either. Both are fixed, and both now have a test that can fail.
 - A real-lock, real-tmux check that a launched server does not hold the lock.
 - `last_pass` stamp and `FLIGHT_HEARTBEAT_URL` (a dead man's switch check-in) at
   the end of every run that got past the lock; `--selftest` fails on a stale stamp.
-- `FLIGHT_APPROVE=pane|off`: `off` makes the watchdog answer no permission gate.
 - `FLIGHT_WORKDIR` for the launcher. Claude Code never remembers trust for the
   home directory; `--selftest` warns when the session runs there.
 
 ### Changed
 
+- **Breaking: the watchdog answers no permission gate by default.** Set
+  `FLIGHT_APPROVE=pane` to get the old behaviour. Claude Code's auto mode and
+  permission rules decide from the command itself; a tool that reads a screen
+  cannot, and an independent review showed where that fails. The screen-reading
+  approval will be removed in a later release.
+- The project is now described as what is left for it to do: keep a headless
+  Remote Control session reachable and tell you when it is not.
 - A routine gate is approved with one Enter on the highlighted "1. Yes", no
   digit. The hold message no longer suggests `send-keys '1' Enter`.
 

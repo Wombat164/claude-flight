@@ -32,7 +32,7 @@
 #                                            tmux server survives this service run
 #                                            (auto = only when run by systemd)
 #   FLIGHT_RESUME_FILE                       resume-pin path (shared with the launcher)
-#   FLIGHT_APPROVE  (pane|off)               who answers a routine permission gate
+#   FLIGHT_APPROVE  (off|pane, default off)  who answers a routine permission gate
 #   FLIGHT_WORKDIR                           folder the session runs in (launcher)
 #   FLIGHT_HEARTBEAT_URL                     dead man's switch: a GET per completed run
 #   FLIGHT_LOCK_STALE_SECS / FLIGHT_PASS_STALE_SECS (600 / 600)  watchdog-stuck limits
@@ -86,11 +86,11 @@ FLAP_WINDOW="${FLIGHT_FLAP_WINDOW:-1800}" # ...before the circuit breaker trips
 # breaker holds, every subsequent run hits it, and a 30-min cooldown would still
 # drip ~48 alerts/day for days (lived experience). Default 6h.
 ESCALATION_COOLDOWN_SECS="${FLIGHT_ESCALATION_COOLDOWN_SECS:-21600}"
-# Who answers a routine permission gate: pane = the watchdog, by reading the screen
-# (rules M1-M7 below); off = nobody but you. Claude Code's own auto mode and
-# permission rules decide from the command itself and are the better tool; with
-# those in place, off removes the screen-reading approval altogether.
-APPROVE="${FLIGHT_APPROVE:-pane}"
+# Who answers a routine permission gate: off (default) = nobody but you; pane =
+# the watchdog, by reading the screen (rules M1-M7 below). Off by default since
+# 0.3.0: Claude Code's own auto mode and permission rules decide from the command
+# itself, which a screen reader cannot do. Anything but "pane" means off.
+APPROVE="${FLIGHT_APPROVE:-off}"
 # Crash-loop corroboration: how young the inner claude must be for a pane full of
 # wrapper exit banners to count as a live loop rather than text on screen.
 CRASHLOOP_YOUNG_SECS="${FLIGHT_CRASHLOOP_YOUNG_SECS:-90}"

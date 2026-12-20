@@ -120,7 +120,7 @@ run(){ # run NAME ; uses FIX_* from caller env; sets OUT + ACTIONS file
   [ -d "$TMP/seed.$1" ] && cp -r "$TMP/seed.$1" "$st"
   OUT="$(FLIGHT_CONF=/dev/null FLIGHT_STATE_DIR="$st" FLIGHT_SETTINGS=/nonexistent \
         FLIGHT_RESUME_FILE="$st/resume-pin" \
-        FLIGHT_RC_LABEL=flight FLIGHT_SESSION=flight IS_MAC=0 \
+        FLIGHT_RC_LABEL=flight FLIGHT_SESSION=flight IS_MAC=0 FLIGHT_APPROVE="${FIX_APPROVE-pane}" \
         PATH="$S:$PATH" bash "$DOC" 2>&1)"
 }
 acted(){ grep -q "$1" "$ACTIONS" 2>/dev/null; }   # an action was recorded
@@ -299,8 +299,12 @@ P_WAITL="$TMP/p_waitl"; printf '%s\n' "  Bash(make test)" "  Waiting…" "" > "$
 FIX_PANE="$P_WAITL" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run waitstatus
 acted 'kill ' && ok "'Waiting' status line, frozen, no child -> still healed (kill+resume)" || no "wedged status line -> no longer healed"
 
-# FLIGHT_APPROVE=off: the watchdog answers no permission gate at all.
-FLIGHT_APPROVE=off FIX_PANE="$P_ROUT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run approveoff
+# The default (FLIGHT_APPROVE unset) and off: the watchdog answers no permission gate.
+FIX_APPROVE="" FIX_PANE="$P_ROUT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run approvedefault
+! acted 'send-keys' && ok "default (FLIGHT_APPROVE unset) -> a routine gate gets no key" || no "default -> keys sent: $(tr '\n' ';' < "$ACTIONS")"
+FIX_APPROVE="" FIX_PANE="$P_MUT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run approvedefaultmut
+grep -qiE 'MUTATION' <<<"$OUT" && ok "default -> a catastrophic gate is still reported" || no "default -> catastrophic gate not reported"
+FIX_APPROVE=off FIX_PANE="$P_ROUT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run approveoff
 ! acted 'send-keys' && ok "FLIGHT_APPROVE=off -> a routine gate gets no key" || no "FLIGHT_APPROVE=off -> keys sent: $(tr '\n' ';' < "$ACTIONS")"
 
 # The name in another process's command line (a log tail) is not a watchdog.

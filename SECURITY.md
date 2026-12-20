@@ -1,12 +1,20 @@
 # Security model
 
-flight-doctor exists to keep an **unattended** Claude Code session alive and
-unblock it. That convenience is also its risk surface. Read this before running
-it on anything you care about.
+flight-doctor keeps an **unattended** Claude Code session reachable. Since
+0.3.0 it answers no permission prompt unless you turn that on
+(`FLIGHT_APPROVE=pane`). Everything below about auto-approval applies to that
+mode only. Prefer Claude Code's own auto mode and permission rules: they decide
+from the command itself; this tool can only read a screen.
+
+What an independent review found in the screen-reading approval, before 0.3.0
+(summary; fixed or closed off, see the changelog): a request could be approved
+while its dangerous part was not on screen, a command wrapped over two rows
+passed the denylist, several realistic destructive commands were not on it,
+and a menu was answered by position instead of by what was highlighted.
 
 ## The one thing to understand
 
-**Auto-approval is not a security boundary.** flight-doctor approves any
+**Auto-approval is not a security boundary.** With `FLIGHT_APPROVE=pane`, flight-doctor approves any
 permission prompt that does **not** match a catastrophic denylist (`MUTATION_RE`).
 A denylist is, by definition, incomplete: it can only block what its author
 thought to list. Anything it does not recognize as catastrophic is run. So the

@@ -68,7 +68,7 @@ Alerts are off by default. Bodies are generic on purpose.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `FLIGHT_APPROVE` | `pane` | who answers a routine permission gate. `pane`: the watchdog, by reading the screen ([How it answers a menu](../explanation/menu-model)). `off`: nobody but you. With Claude Code's auto mode and permission rules in place, `off` is the safer choice |
+| `FLIGHT_APPROVE` | `off` | who answers a routine permission gate. `off`: nobody but you. `pane`: the watchdog, by reading the screen ([How it answers a menu](../explanation/menu-model)). Off by default since 0.3.0; use Claude Code's auto mode and permission rules instead |
 | `FLIGHT_RULE_RE` | a run of line-drawing characters | the rule line that opens a dialog; a gate without one above its menu is not answered |
 | `FLIGHT_WAITING_RE` | a line starting with `Waiting` | the wedged status line |
 
