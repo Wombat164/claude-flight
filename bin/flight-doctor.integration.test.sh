@@ -232,6 +232,18 @@ grep -q 'trust_unread' "$TMP/state.trustblind/flight-doctor.log" 2>/dev/null && 
 FIX_PANE="$P_TR_YES" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run truststuck
 grep -q 'trust_stuck' "$TMP/state.truststuck/flight-doctor.log" 2>/dev/null && ! grep -q ' trust .*accepted' "$TMP/state.truststuck/flight-doctor.log" && ok "prompt still there after Enter -> stuck, NOT logged as accepted" || no "stuck trust prompt -> wrongly logged"
 
+# Text that only LOOKS like a highlighted menu (printed by a command) above the
+# real menu, whose highlight is on another answer: the Enter would land on the
+# real one. Found by the fuzzer; the menu must be the last thing on screen.
+P_DECOY="$TMP/p_decoy"; printf '%s\n' " Bash command" "   printf 'pick:" "❯ 1. Yes" "   2. No'" " Do you want to proceed?" "" " ❯ 1. No, exit" "   2. Something else" > "$P_DECOY"
+FIX_PANE="$P_DECOY" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run decoy
+! acted 'send-keys' && ok "menu-looking text above the real menu -> NO key sent" || no "decoy menu -> keys sent: $(tr '\n' ';' < "$ACTIONS")"
+
+# The trust prompt that cannot be answered is HELD: nothing further down the
+# ladder (restart on a dropped channel) may act on a session sitting on it.
+FIX_PANE="$P_TR_BLIND" FIX_SS="" FIX_CURL=200 FIX_AUTH=true run trustheld
+! acted 'kill ' && ok "unanswerable trust prompt -> held, no restart behind it" || no "unanswerable trust prompt -> session was restarted"
+
 # A gate the hook announced but the screen does not show (a race, a redraw): no key.
 mkdir -p "$TMP/seed.gaterace/hooks"; : > "$TMP/seed.gaterace/hooks/gate.pending"
 FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run gaterace

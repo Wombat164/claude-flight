@@ -261,42 +261,102 @@ gate_confirmed(){ # gate_confirmed "$pane"
   gate_pending && return 0
   grep -qE "$GATE_RE" <<<"$1" && { grep -qE "$GATE_NO_RE" <<<"$1" || grep -qiE "$GATE_KW_RE" <<<"$1"; }
 }
-# Answer a menu by what is HIGHLIGHTED, never by position. A menu's layout is the
+# ---- menus: the model ---------------------------------------------------------
+# A menu is answered by what is HIGHLIGHTED, never by position. Its layout is the
 # TUI's to change: a trust prompt whose first option was "Yes" became an arrow
 # list opening on "No, exit", and a blind `1` + Enter then told the session to
-# exit while the log said "accepted". So: read the highlighted line (the selector
-# glyph), move to the wanted option, read again, and press Enter ONCE, only when
-# the highlight is on the wanted line. An unreadable menu gets no key at all.
-# Enter alone, not `1` + Enter: a digit that already confirms leaves the Enter to
-# land wherever the TUI is next (the composer, the next prompt).
-#   confirm_option NAME WANT_RE [STILL_RE]
-#     WANT_RE   matches the option to confirm ("Yes, I trust")
-#     STILL_RE  if given, the prompt must be gone afterwards, or it is not a success
-#   returns 0 = confirmed (and gone, with STILL_RE); 1 = nothing confirmed.
-SEL_RE='^[[:space:]]*(❯|>)[[:space:]]'
+# exit while the log said "accepted". The rules (docs: explanation/menu-model.md;
+# bin/flight-doctor.fuzz.test.sh holds them against a simulated menu):
+#   M1  one capture decides: the highlight, the wanted option and the denylist
+#       are all read from the SAME capture, the last one before a key.
+#   M2  the menu is the unbroken block of lines around the wanted option. It must
+#       be at least two lines, hold exactly one highlighted line and the wanted
+#       option exactly once;
+#       anything else is unreadable and gets NO key.
+#       The menu is the last thing on screen: nothing menu-like below it.
+#   M3  the only keys are Down, Up and one Enter. Never a digit, never text.
+#   M4  every move is checked: the highlight must come exactly one line closer.
+#       A key that did something else ends the attempt, without an Enter.
+#   M5  Enter is sent only while the highlight is on the wanted option.
+#   M6  success is logged by the caller only after this returns 0; for a prompt
+#       that must disappear (STILL_RE) that means it was seen gone.
+# Option lines are anchored at the line start (after an optional box edge and the
+# selector), so the same words inside a command or a document are not an option.
+MENU_PFX='^[[:space:]│|]*'
+SEL_RE="${MENU_PFX}(❯|>)[[:space:]]+[^[:space:]]"
+BLANK_RE="${MENU_PFX}\$"
+OPT_TRUST_RE="${MENU_PFX}((❯|>)[[:space:]]+)?([0-9]+\\.[[:space:]]+)?Yes, I trust"
+OPT_YES_RE="${MENU_PFX}((❯|>)[[:space:]]+)?1\\.[[:space:]]+Yes"
+MENU_MAX_MOVES="${FLIGHT_MENU_MAX_MOVES:-4}"
+MENU_TAIL_LINES="${FLIGHT_MENU_TAIL_LINES:-2}"
+OPTLIKE_RE="${MENU_PFX}[0-9]+\.[[:space:]]"
+# menu_read CAPTURE WANT_RE -> 0 and M_HL / M_WL (line numbers) when the menu is
+# readable per M2; 1 and M_WHY otherwise.
+menu_read(){
+  local want="$2" line i=0 n b0 b1 hc=0 wc=0 tail_n=0
+  local -a L=()
+  M_HL=""; M_WL=""; M_WHY=""
+  while IFS= read -r line || [ -n "$line" ]; do i=$((i+1)); L[i]="$line"; done <<<"$1"
+  n=$i
+  for ((i=n; i>=1; i--)); do [[ ${L[i]} =~ $want ]] && { M_WL=$i; break; }; done
+  [ -n "$M_WL" ] || { M_WHY="the wanted option is not on screen"; return 1; }
+  b0=$M_WL; while [ "$b0" -gt 1 ] && ! [[ ${L[b0-1]} =~ $BLANK_RE ]]; do b0=$((b0-1)); done
+  b1=$M_WL; while [ "$b1" -lt "$n" ] && ! [[ ${L[b1+1]} =~ $BLANK_RE ]]; do b1=$((b1+1)); done
+  # M2b: the menu is the LAST thing on screen. Below it: at most MENU_TAIL_LINES
+  # lines (a key hint), none of them option-like. Otherwise text that merely looks
+  # like a menu (printed by a command, quoted in a document) could be read as the
+  # menu while the real one, below it, takes the Enter.
+  for ((i=b1+1; i<=n; i++)); do
+    [[ ${L[i]} =~ $BLANK_RE ]] && continue
+    tail_n=$((tail_n+1))
+    if [[ ${L[i]} =~ $SEL_RE ]] || [[ ${L[i]} =~ $OPTLIKE_RE ]]; then M_WHY="another menu-like line below the menu"; return 1; fi
+  done
+  [ "$tail_n" -le "$MENU_TAIL_LINES" ] || { M_WHY="$tail_n lines below the menu (limit $MENU_TAIL_LINES): it is not the last thing on screen"; return 1; }
+  [ "$b1" -gt "$b0" ] || { M_WHY="the wanted option stands alone (a menu has at least two lines)"; return 1; }
+  for ((i=b0; i<=b1; i++)); do
+    [[ ${L[i]} =~ $SEL_RE ]] && { hc=$((hc+1)); M_HL=$i; }
+    [[ ${L[i]} =~ $want ]] && wc=$((wc+1))
+  done
+  [ "$wc" -eq 1 ] || { M_WHY="the wanted option appears $wc times in the menu"; return 1; }
+  [ "$hc" -eq 1 ] || { M_WHY="$hc highlighted lines in the menu (need exactly 1)"; return 1; }
+  i=$(( M_WL - M_HL )); [ "$i" -lt 0 ] && i=$(( -i ))
+  [ "$i" -le "$MENU_MAX_MOVES" ] || { M_WHY="the highlight is $i lines from the wanted option (limit $MENU_MAX_MOVES)"; return 1; }
+  return 0
+}
+#   confirm_option NAME WANT_RE [STILL_RE] [deny]
+#     STILL_RE  the prompt must be gone afterwards, or it is not a success
+#     deny      the deciding capture must also clear the denylist (permission gates)
+#   returns 0 = confirmed; 1 = nothing confirmed (reason logged as NAME_unread,
+#   NAME_drift or NAME_stuck); 2 = the deciding capture hit the denylist.
 confirm_option(){
-  local name="$1" want="$2" still="${3:-}" p hl wl _i
-  for _i in 1 2 3 4 5; do
-    p="$(pane)"
-    hl="$(grep -nE "$SEL_RE" <<<"$p" | tail -n 1)"; hl="${hl%%:*}"
-    wl="$(grep -nE "$want" <<<"$p" | tail -n 1)"; wl="${wl%%:*}"
-    if [ -z "$hl" ] || [ -z "$wl" ]; then
-      logev WARN "${name}_unread" "menu not readable (highlight line=${hl:-none}, wanted option line=${wl:-none}) -> no key sent"
+  local name="$1" want="$2" still="${3:-}" deny="${4:-}" p d="" expect="" moves=0
+  while :; do
+    p="$(pane_j)"
+    if ! menu_read "$p" "$want"; then
+      logev WARN "${name}_unread" "menu not readable ($M_WHY) -> no key sent"; return 1
+    fi
+    if [ "$deny" = deny ] && grep -qiE "$MUTATION_RE" <<<"$(tr -d "\"'" <<<"$p")"; then
+      logev WARN "${name}_changed" "the screen now shows a catastrophic-looking command -> not confirming"; return 2
+    fi
+    d=$(( M_WL - M_HL ))
+    if [ -n "$expect" ] && [ "$d" != "$expect" ]; then
+      logev WARN "${name}_drift" "a move key did not move the highlight as predicted (offset $d, expected $expect) -> no confirm sent"
       return 1
     fi
-    if [ "$hl" = "$wl" ]; then
+    if [ "$d" -eq 0 ]; then
       tmux send-keys -t "$SESSION" Enter; sleep "${FLIGHT_CONFIRM_WAIT:-3}"
-      if [ -n "$still" ] && grep -qE "$still" <<<"$(pane)"; then
-        logev WARN "${name}_stuck" "confirmed the highlighted option but the prompt is still there"
-        return 1
+      if [ -n "$still" ] && grep -qE "$still" <<<"$(pane_j)"; then
+        logev WARN "${name}_stuck" "confirmed the highlighted option but the prompt is still there"; return 1
       fi
       return 0
     fi
-    if [ "$wl" -gt "$hl" ]; then tmux send-keys -t "$SESSION" Down; else tmux send-keys -t "$SESSION" Up; fi
-    sleep 1
+    if [ "$moves" -ge "$MENU_MAX_MOVES" ]; then
+      logev WARN "${name}_unread" "highlight not on the wanted option after $moves moves -> no confirm sent"; return 1
+    fi
+    if [ "$d" -gt 0 ]; then tmux send-keys -t "$SESSION" Down; expect=$(( d - 1 ))
+    else tmux send-keys -t "$SESSION" Up; expect=$(( d + 1 )); fi
+    moves=$(( moves + 1 )); sleep 1
   done
-  logev WARN "${name}_unread" "could not move the highlight to the wanted option in 4 moves -> no confirm sent"
-  return 1
 }
 # The spinner's token-count annotation as a plain integer ("... 15.9k tokens" ->
 # 15900). A climbing count means the turn is PROGRESSING even when the visible
@@ -382,7 +442,7 @@ kill_resume(){ # kill_resume [reason]
   # and pressing 1 would auto-approve it WITHOUT consulting the denylist. Anything
   # else is left for the next cycle's settle/hold logic (which runs MUTATION_RE).
   if grep -q "trust this folder" <<<"$(pane)"; then
-    confirm_option trust 'Yes, I trust' 'trust this folder' \
+    confirm_option trust "$OPT_TRUST_RE" 'trust this folder' \
       && logev INFO trust "accepted trust-folder prompt after resume (verified: prompt gone)"
   fi
   sleep 8; HEALED=1
@@ -515,6 +575,15 @@ selftest(){
     || chk WARN "$np panes in '$SESSION' -> ops hit the ACTIVE pane; keep claude's pane active/unsplit"
   local P; P="$(flightpid)"
   [ -n "$P" ] && chk OK "claude pid $P (comm-filtered)" || chk WARN "no 'claude --remote-control $RC_LABEL' pid"
+  local wd="${FLIGHT_WORKDIR:-$HOME}"
+  if [ "$wd" = "$HOME" ]; then
+    chk WARN "the session runs in the home directory: Claude Code asks to trust it at EVERY launch (set FLIGHT_WORKDIR to a folder trusted once)"
+  else chk OK "session folder $wd (not the home directory)"; fi
+  local lp; lp="$(cat "$STATE_DIR/last_pass" 2>/dev/null || echo 0)"
+  if [ "${lp:-0}" -gt 0 ] && [ $(( $(date +%s) - lp )) -gt "${FLIGHT_PASS_STALE_SECS:-600}" ]; then
+    chk FAIL "the watchdog's last completed run was $(( ($(date +%s) - lp) / 60 )) min ago: its timer is stopped or its runs are being skipped"
+  elif [ "${lp:-0}" -gt 0 ]; then chk OK "the watchdog completed a run $(( $(date +%s) - lp ))s ago"
+  else chk WARN "no completed watchdog run recorded yet"; fi
   [ -s "$RESUME_FILE" ] && chk OK "resume-pin present" || chk WARN "resume-pin missing/empty (restarts not lossless)"
   local v; v="$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
   if [ -z "$v" ]; then chk WARN "claude --version unreadable"
@@ -591,8 +660,20 @@ if [ "$RO" != "--status" ]; then
         rmdir "$_ld" 2>/dev/null; mkdir "$_ld" 2>/dev/null || { say "lock contended -> skipping"; exit 0; }
       else say "another flight-doctor is running -> skipping this run"; exit 0; fi
     fi
-    trap 'rmdir "$STATE_DIR/doctor.lock.d" 2>/dev/null' EXIT
+    _ld_mine=1
   fi
+  # Past the lock == a real pass. Every exit from here on (healthy, healed or held
+  # for a human) stamps it and, when configured, checks in with a dead man's
+  # switch. A SKIPPED run never gets here, so a watchdog that only skips goes
+  # quiet where someone is listening, instead of exiting 0 forever.
+  flight_exit(){
+    [ "${_ld_mine:-0}" = 1 ] && rmdir "$STATE_DIR/doctor.lock.d" 2>/dev/null
+    date +%s > "$STATE_DIR/last_pass" 2>/dev/null || true
+    if [ -n "${FLIGHT_HEARTBEAT_URL:-}" ] && command -v curl >/dev/null 2>&1; then
+      curl -fsS --max-time 10 -o /dev/null "$FLIGHT_HEARTBEAT_URL" 2>/dev/null || true
+    fi
+  }
+  trap flight_exit EXIT
 fi
 
 log_rotate
@@ -658,12 +739,16 @@ if [ "$RO" != "--status" ]; then
     p="$(pane)"
     if grep -q "trust this folder" <<<"$p"; then
       say "trust prompt -> answering by its highlighted option"
-      if confirm_option trust 'Yes, I trust' 'trust this folder'; then
+      if confirm_option trust "$OPT_TRUST_RE" 'trust this folder'; then
         logev INFO trust "accepted trust-folder prompt (verified: prompt gone)"; sleep 2; continue
       fi
-      say ">>> ACTION NEEDED: the trust-folder prompt could not be answered safely (see the log); answer it yourself."
+      # Held for a human, like a mutation gate: nothing below may act on a session
+      # that is sitting on this prompt (a restart would only bring it back).
+      say ">>> ACTION NEEDED: the trust-folder prompt could not be answered safely (see the log)."
+      say ">>> Answer it yourself:  tmux attach -t $SESSION"
       alert trust high "flight: trust prompt needs you" "The trust-folder prompt is waiting and could not be answered safely. Attach to the tmux session and answer it."
-      break
+      say "----- pane -----"; pane | tail -18
+      exit 0
     fi
     if gate_confirmed "$p"; then
       # expand collapsed content first so the denylist sees the FULL command, then
@@ -674,10 +759,10 @@ if [ "$RO" != "--status" ]; then
       fi
       if grep -qiE "$MUTATION_RE" <<<"$(pane_cmd)"; then break; fi
       say "routine gate (bash/edit/write) -> approving (this time)"
-      if confirm_option gate '1\.[[:space:]]+Yes'; then
+      if confirm_option gate "$OPT_YES_RE" "" deny; then
         logev INFO gate_approve "routine permission gate approved (two-signal confirmed, highlight on 1. Yes)"; continue
       fi
-      break                                   # not readable as a gate on "1. Yes": no key sent; the next run looks again
+      break                                   # unreadable, or it changed under us: no Enter; the ladder below holds or looks again
     fi
     break
   done
@@ -692,7 +777,7 @@ if { grep -qE "$GATE_RE" <<<"$p" || gate_pending; } && grep -qiE "$MUTATION_RE" 
   alert mutation high "flight: mutation gate needs you" "A catastrophic-looking permission gate is waiting in flight. Approve or deny from claude.ai, or attach to the tmux session."
   say ""
   say ">>> ACTION NEEDED: a permission gate is waiting (looks like an infra MUTATION)."
-  say ">>> Approve from the app, or here: tmux send-keys -t $SESSION '1' Enter"
+  say ">>> Approve or deny from the app, or attach and answer it:  tmux attach -t $SESSION"
   say "----- pane -----"; pane | tail -18
   exit 0
 fi
