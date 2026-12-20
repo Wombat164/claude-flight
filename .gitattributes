@@ -1,0 +1,4 @@
+# Shell scripts must keep LF on every platform: a CRLF checkout breaks them (and the hooks) outright.
+* text=auto eol=lf
+*.svg text eol=lf
+*.png binary

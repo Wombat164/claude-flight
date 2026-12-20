@@ -261,6 +261,43 @@ gate_confirmed(){ # gate_confirmed "$pane"
   gate_pending && return 0
   grep -qE "$GATE_RE" <<<"$1" && { grep -qE "$GATE_NO_RE" <<<"$1" || grep -qiE "$GATE_KW_RE" <<<"$1"; }
 }
+# Answer a menu by what is HIGHLIGHTED, never by position. A menu's layout is the
+# TUI's to change: a trust prompt whose first option was "Yes" became an arrow
+# list opening on "No, exit", and a blind `1` + Enter then told the session to
+# exit while the log said "accepted". So: read the highlighted line (the selector
+# glyph), move to the wanted option, read again, and press Enter ONCE, only when
+# the highlight is on the wanted line. An unreadable menu gets no key at all.
+# Enter alone, not `1` + Enter: a digit that already confirms leaves the Enter to
+# land wherever the TUI is next (the composer, the next prompt).
+#   confirm_option NAME WANT_RE [STILL_RE]
+#     WANT_RE   matches the option to confirm ("Yes, I trust")
+#     STILL_RE  if given, the prompt must be gone afterwards, or it is not a success
+#   returns 0 = confirmed (and gone, with STILL_RE); 1 = nothing confirmed.
+SEL_RE='^[[:space:]]*(❯|>)[[:space:]]'
+confirm_option(){
+  local name="$1" want="$2" still="${3:-}" p hl wl _i
+  for _i in 1 2 3 4 5; do
+    p="$(pane)"
+    hl="$(grep -nE "$SEL_RE" <<<"$p" | tail -n 1)"; hl="${hl%%:*}"
+    wl="$(grep -nE "$want" <<<"$p" | tail -n 1)"; wl="${wl%%:*}"
+    if [ -z "$hl" ] || [ -z "$wl" ]; then
+      logev WARN "${name}_unread" "menu not readable (highlight line=${hl:-none}, wanted option line=${wl:-none}) -> no key sent"
+      return 1
+    fi
+    if [ "$hl" = "$wl" ]; then
+      tmux send-keys -t "$SESSION" Enter; sleep "${FLIGHT_CONFIRM_WAIT:-3}"
+      if [ -n "$still" ] && grep -qE "$still" <<<"$(pane)"; then
+        logev WARN "${name}_stuck" "confirmed the highlighted option but the prompt is still there"
+        return 1
+      fi
+      return 0
+    fi
+    if [ "$wl" -gt "$hl" ]; then tmux send-keys -t "$SESSION" Down; else tmux send-keys -t "$SESSION" Up; fi
+    sleep 1
+  done
+  logev WARN "${name}_unread" "could not move the highlight to the wanted option in 4 moves -> no confirm sent"
+  return 1
+}
 # The spinner's token-count annotation as a plain integer ("... 15.9k tokens" ->
 # 15900). A climbing count means the turn is PROGRESSING even when the visible
 # content is frozen (a long in-process API generation) -- used to avoid busting a
@@ -345,7 +382,8 @@ kill_resume(){ # kill_resume [reason]
   # and pressing 1 would auto-approve it WITHOUT consulting the denylist. Anything
   # else is left for the next cycle's settle/hold logic (which runs MUTATION_RE).
   if grep -q "trust this folder" <<<"$(pane)"; then
-    tmux send-keys -t "$SESSION" '1' Enter
+    confirm_option trust 'Yes, I trust' 'trust this folder' \
+      && logev INFO trust "accepted trust-folder prompt after resume (verified: prompt gone)"
   fi
   sleep 8; HEALED=1
   logev INFO kill_resume "restart complete (newpid=$(flightpid))"
@@ -368,14 +406,19 @@ launch_detached(){
     0) use=0 ;;
     *) [ -n "${INVOCATION_ID:-}" ] && use=1 ;;
   esac
+  # 9>&- on both: the tmux SERVER born here outlives this run, and a child inherits
+  # every open handle. With the single-instance lock (fd 9) open in it, the lock is
+  # held for as long as the session lives, and every later run skips itself as
+  # "another flight-doctor is running": the watchdog locks itself out by doing its
+  # job. Seen live: one relaunch after a reboot, then five weeks of silent skips.
   if [ "$use" = 1 ] && command -v systemd-run >/dev/null 2>&1; then
     if systemd-run --user --scope --collect --quiet -- \
-         tmux new-session -d -s "$SESSION" "$LAUNCHER" 2>/dev/null; then
+         tmux new-session -d -s "$SESSION" "$LAUNCHER" 2>/dev/null 9>&-; then
       return 0
     fi
     logev WARN launch_scope "systemd-run scope launch failed -> plain tmux fallback (server may not survive this service run)"
   fi
-  tmux new-session -d -s "$SESSION" "$LAUNCHER"
+  tmux new-session -d -s "$SESSION" "$LAUNCHER" 9>&-
 }
 
 # Self-heal the resume-pin: the hook layer records the live session id in the
@@ -509,7 +552,36 @@ if [ "$RO" != "--status" ]; then
   mkdir -p "$STATE_DIR" 2>/dev/null || true
   if command -v flock >/dev/null 2>&1; then
     exec 9>"$STATE_DIR/doctor.lock"
-    flock -n 9 || { say "another flight-doctor is running -> skipping this run"; exit 0; }
+    if ! flock -n 9; then
+      # Held. By a doctor (a manual run beside the timer's), or by a handle that
+      # leaked into something long-lived? Ask the process table, without a
+      # subshell (a $(...) fork carries this script's own command line).
+      pgrep -f 'flight-doctor' > "$STATE_DIR/lock.others" 2>/dev/null || true
+      if ! grep -vxE "$$|$PPID" "$STATE_DIR/lock.others" 2>/dev/null | grep -q .; then
+        # No other doctor exists, so nobody is working under this lock: it is a
+        # leaked handle and would never be released. Retire that file (the lock is
+        # on its inode) and take a fresh one, so the watchdog heals itself.
+        exec 9>&-
+        mv -f "$STATE_DIR/doctor.lock" "$STATE_DIR/doctor.lock.leaked" 2>/dev/null || true
+        exec 9>"$STATE_DIR/doctor.lock"
+        if ! flock -n 9 || ! [ "$STATE_DIR/doctor.lock" -ef "/dev/fd/9" ]; then
+          say "lock contended while retiring a leaked one -> skipping this run"; exit 0
+        fi
+        logev ERROR lock_leaked "the lock was held by a process that is not a flight-doctor (a leaked handle): retired it, took a fresh lock"
+        alert lock_leaked default "flight: watchdog had locked itself out" "The watchdog's lock was held by a leaked handle, so its runs were being skipped. It retired the lock and is running again."
+      else
+        # Another doctor holds it. Fine for a run or two; a doctor that never
+        # finishes is itself a failure, and a skipped run must not be a silent one.
+        _now="$(date +%s)"; _first="$(cat "$STATE_DIR/lock.skips" 2>/dev/null || echo "$_now")"
+        [ -f "$STATE_DIR/lock.skips" ] || echo "$_now" > "$STATE_DIR/lock.skips" 2>/dev/null || true
+        if [ $(( _now - ${_first:-$_now} )) -ge "${FLIGHT_LOCK_STALE_SECS:-600}" ]; then
+          logev ERROR lock_stale "another flight-doctor has held the lock for $(( _now - _first ))s: runs are being skipped"
+          alert lock_stale high "flight: watchdog is stuck" "Another flight-doctor has held the lock for over $(( (_now - _first) / 60 )) minutes, so runs are skipped. Check it on the host." "$ESCALATION_COOLDOWN_SECS"
+        fi
+        say "another flight-doctor is running -> skipping this run"; exit 0
+      fi
+    fi
+    rm -f "$STATE_DIR/lock.skips" "$STATE_DIR/lock.others" 2>/dev/null || true
   else
     # macOS / no flock: atomic mkdir lock with stale-lock reclaim (a crashed run
     # leaves the dir; reclaim it after 5 min so the watchdog never wedges itself).
@@ -585,8 +657,13 @@ if [ "$RO" != "--status" ]; then
   for _ in 1 2 3; do
     p="$(pane)"
     if grep -q "trust this folder" <<<"$p"; then
-      logev INFO trust "accepted trust-folder prompt"
-      say "trust prompt -> accepting"; tmux send-keys -t "$SESSION" '1' Enter; sleep 5; continue
+      say "trust prompt -> answering by its highlighted option"
+      if confirm_option trust 'Yes, I trust' 'trust this folder'; then
+        logev INFO trust "accepted trust-folder prompt (verified: prompt gone)"; sleep 2; continue
+      fi
+      say ">>> ACTION NEEDED: the trust-folder prompt could not be answered safely (see the log); answer it yourself."
+      alert trust high "flight: trust prompt needs you" "The trust-folder prompt is waiting and could not be answered safely. Attach to the tmux session and answer it."
+      break
     fi
     if gate_confirmed "$p"; then
       # expand collapsed content first so the denylist sees the FULL command, then
@@ -596,8 +673,11 @@ if [ "$RO" != "--status" ]; then
         tmux send-keys -t "$SESSION" C-o; sleep 1
       fi
       if grep -qiE "$MUTATION_RE" <<<"$(pane_cmd)"; then break; fi
-      logev INFO gate_approve "routine permission gate approved (two-signal confirmed)"
-      say "routine gate (bash/edit/write) -> approving (this time)"; tmux send-keys -t "$SESSION" '1' Enter; sleep 3; continue
+      say "routine gate (bash/edit/write) -> approving (this time)"
+      if confirm_option gate '1\.[[:space:]]+Yes'; then
+        logev INFO gate_approve "routine permission gate approved (two-signal confirmed, highlight on 1. Yes)"; continue
+      fi
+      break                                   # not readable as a gate on "1. Yes": no key sent; the next run looks again
     fi
     break
   done

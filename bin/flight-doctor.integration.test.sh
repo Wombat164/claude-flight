@@ -31,7 +31,10 @@ case "$1" in
   # the watchdog, and the pane-scrape scenarios below would then fail.
   capture-pane)
     case "$*" in *"-t ="*) exit 0 ;; esac
-    if [ -n "${FIX_PANE_EXPANDED:-}" ] && grep -q ' C-o' "$ACTIONS" 2>/dev/null; then cat "$FIX_PANE_EXPANDED"; else cat "$FIX_PANE"; fi ;;
+    # The screen follows the keys already sent: after an Enter, after a Down/Up, after Ctrl+O.
+    if [ -n "${FIX_PANE_AFTER_ENTER:-}" ] && grep -q ' Enter$' "$ACTIONS" 2>/dev/null; then cat "$FIX_PANE_AFTER_ENTER"
+    elif [ -n "${FIX_PANE_AFTER_MOVE:-}" ] && grep -qE ' (Down|Up)$' "$ACTIONS" 2>/dev/null; then cat "$FIX_PANE_AFTER_MOVE"
+    elif [ -n "${FIX_PANE_EXPANDED:-}" ] && grep -q ' C-o' "$ACTIONS" 2>/dev/null; then cat "$FIX_PANE_EXPANDED"; else cat "$FIX_PANE"; fi ;;
   send-keys)
     case "$*" in *"-t ="*) exit 1 ;; esac
     shift; echo "send-keys $*" >> "$ACTIONS" ;;
@@ -52,6 +55,7 @@ EOF
 cat > "$S/pgrep" <<'EOF'
 #!/usr/bin/env bash
 printf '%s ' "$@" | grep -q 'claude --remote-control' && { [ "${FIX_PID:-4242}" = none ] || echo "${FIX_PID:-4242}"; }
+printf '%s ' "$@" | grep -q 'flight-doctor' && [ -n "${FIX_OTHER_DOCTOR:-}" ] && echo 99999   # another doctor process
 exit 0
 EOF
 cat > "$S/ps" <<'EOF'
@@ -89,7 +93,14 @@ case "$*" in
 esac
 exit 0
 EOF
-for c in sleep flock; do printf '#!/usr/bin/env bash\nexit 0\n' > "$S/$c"; done
+printf '#!/usr/bin/env bash\nexit 0\n' > "$S/sleep"
+# flock stub: the lock is busy for the first FIX_FLOCK_FAIL calls of a scenario, then free.
+cat > "$S/flock" <<'EOF'
+#!/usr/bin/env bash
+n="$(cat "$ACTIONS.flock" 2>/dev/null || echo 0)"; echo $((n+1)) > "$ACTIONS.flock"
+[ "$n" -lt "${FIX_FLOCK_FAIL:-0}" ] && exit 1
+exit 0
+EOF
 chmod +x "$S"/*
 # Read the tested version out of the script under test rather than hardcoding it
 # here. A literal would drift every time TESTED_CC_VERSION is bumped, and since
@@ -103,7 +114,7 @@ kill(){ echo "kill $*" >> "$ACTIONS"; }; export -f kill
 
 # ---- scenario runner ---------------------------------------------------------
 run(){ # run NAME ; uses FIX_* from caller env; sets OUT + ACTIONS file
-  ACTIONS="$TMP/actions.$1"; : > "$ACTIONS"; export ACTIONS
+  ACTIONS="$TMP/actions.$1"; : > "$ACTIONS"; export ACTIONS; rm -f "$ACTIONS.flock" "$ACTIONS.launched"
   local st="$TMP/state.$1"; rm -rf "$st"
   # optional pre-seeded state (breaker files, boot_id) prepared in $TMP/seed.NAME
   [ -d "$TMP/seed.$1" ] && cp -r "$TMP/seed.$1" "$st"
@@ -125,14 +136,14 @@ ESTAB 0 0 1.2.3.4:56 5.6.7.8:443 users:(("claude",pid=4242,fd=2))'
 echo "== integration: the decision if-ladder against fixtures =="
 
 FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run healthy
-if ! acted 'kill ' && ! acted '1 Enter'; then ok "healthy idle -> no kill / no approve"; else no "healthy idle -> unexpected action"; fi
+if ! acted 'kill ' && ! acted ' Enter$'; then ok "healthy idle -> no kill / no approve"; else no "healthy idle -> unexpected action"; fi
 grep -q 'flight: ALIVE' <<<"$OUT" && ok "healthy -> reports ALIVE" || no "healthy -> ALIVE missing"
 
 FIX_PANE="$P_ROUT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run routine
-acted '1 Enter' && ok "routine gate -> approved (1 Enter)" || no "routine gate -> not approved"
+acted 'flight Enter$' && ! acted ' 1 ' && ok "routine gate -> approved (Enter on the highlighted 1. Yes, no blind digit)" || no "routine gate -> not approved that way"
 
 FIX_PANE="$P_MUT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run mutation
-acted '1 Enter' && no "mutation gate -> MUST NOT approve" || ok "mutation gate -> not approved"
+acted ' Enter$' && no "mutation gate -> MUST NOT approve" || ok "mutation gate -> not approved"
 grep -qiE 'ACTION NEEDED|MUTATION' <<<"$OUT" && ok "mutation gate -> held for human" || no "mutation gate -> not held"
 
 FIX_PANE="$P_AUTH" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=false run authfail
@@ -152,11 +163,11 @@ P_COL_BAD="$TMP/p_col_bad"; printf '%s\n' " Bash command" "   rm -rf /etc" " Do 
 
 FIX_PANE="$P_COL" FIX_PANE_EXPANDED="$P_COL_OK" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run colok
 acted ' C-o' && ok "collapsed gate -> Ctrl+O sent (expand before deciding)" || no "collapsed gate -> not expanded"
-acted '1 Enter' && ok "collapsed+benign -> approved after expand" || no "collapsed+benign -> not approved"
+acted 'flight Enter$' && ok "collapsed+benign -> approved after expand" || no "collapsed+benign -> not approved"
 
 FIX_PANE="$P_COL" FIX_PANE_EXPANDED="$P_COL_BAD" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run colbad
 acted ' C-o' && ok "collapsed gate -> Ctrl+O sent (bad)" || no "collapsed bad -> not expanded"
-acted '1 Enter' && no "collapsed-hidden rm -rf -> MUST NOT approve" || ok "collapsed-hidden rm -rf -> HELD (denylist saw it after expand)"
+acted ' Enter$' && no "collapsed-hidden rm -rf -> MUST NOT approve" || ok "collapsed-hidden rm -rf -> HELD (denylist saw it after expand)"
 
 # cold relaunch: session missing -> launch must detach the tmux server into its
 # own scope (the 2026-07 cgroup-reap loop), then the run continues to ALIVE.
@@ -197,6 +208,48 @@ if [ -r /proc/sys/kernel/random/boot_id ]; then
   grep -q ' reboot ' "$TMP/state.reboot/flight-doctor.log" 2>/dev/null && ok "reboot -> boot_id change logged" || no "reboot -> not logged"
   [ -f "$TMP/state.reboot/relaunches" ] && no "reboot -> relaunch budget MUST be reset" || ok "reboot -> relaunch budget reset"
 fi
+
+# ---- menus are answered by their HIGHLIGHTED option, never by position ---------
+# The trust prompt as an arrow list that opens on "No, exit": a blind `1` + Enter
+# confirmed "No, exit" and the session exited while the log said "accepted".
+P_TR_NO="$TMP/p_tr_no";   printf '%s\n' " Accessing workspace:" " Is this a project you trust?" " ❯ No, exit" "   Yes, I trust this folder" " Enter to confirm" > "$P_TR_NO"
+P_TR_YES="$TMP/p_tr_yes"; printf '%s\n' " Accessing workspace:" " Is this a project you trust?" "   No, exit" " ❯ Yes, I trust this folder" " Enter to confirm" > "$P_TR_YES"
+P_TR_OLD="$TMP/p_tr_old"; printf '%s\n' " Do you trust the files in this folder?" " ❯ 1. Yes, I trust this folder" "   2. No, exit" > "$P_TR_OLD"
+P_TR_BLIND="$TMP/p_tr_bl"; printf '%s\n' " Is this a project you trust?" "   No, exit" "   Yes, I trust this folder" > "$P_TR_BLIND"
+
+FIX_PANE="$P_TR_NO" FIX_PANE_AFTER_MOVE="$P_TR_YES" FIX_PANE_AFTER_ENTER="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run trustlist
+[ "$(grep -m1 'send-keys' "$ACTIONS")" = "send-keys -t flight Down" ] && ok "trust list opening on No -> moves to Yes FIRST" || no "trust list -> first key was: $(grep -m1 'send-keys' "$ACTIONS")"
+[ "$(grep -c ' Enter$' "$ACTIONS")" = 1 ] && ! acted ' 1 ' && ok "trust list -> one Enter, on Yes, no blind digit" || no "trust list -> keys: $(tr '\n' ';' < "$ACTIONS")"
+grep -q ' trust .*verified' "$TMP/state.trustlist/flight-doctor.log" 2>/dev/null && ok "trust list -> logged as accepted only after the prompt is gone" || no "trust list -> not logged as verified"
+
+FIX_PANE="$P_TR_OLD" FIX_PANE_AFTER_ENTER="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run trustold
+! acted ' Down$' && ! acted ' Up$' && [ "$(grep -c ' Enter$' "$ACTIONS")" = 1 ] && ok "numbered trust prompt already on Yes -> one Enter, no move" || no "numbered trust -> keys: $(tr '\n' ';' < "$ACTIONS")"
+
+FIX_PANE="$P_TR_BLIND" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run trustblind
+! acted 'send-keys' && ok "trust prompt with no readable highlight -> NO key sent" || no "unreadable trust -> keys sent: $(tr '\n' ';' < "$ACTIONS")"
+grep -q 'trust_unread' "$TMP/state.trustblind/flight-doctor.log" 2>/dev/null && grep -q 'ACTION NEEDED' <<<"$OUT" && ok "unreadable trust -> logged and reported for a human" || no "unreadable trust -> not reported"
+
+FIX_PANE="$P_TR_YES" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run truststuck
+grep -q 'trust_stuck' "$TMP/state.truststuck/flight-doctor.log" 2>/dev/null && ! grep -q ' trust .*accepted' "$TMP/state.truststuck/flight-doctor.log" && ok "prompt still there after Enter -> stuck, NOT logged as accepted" || no "stuck trust prompt -> wrongly logged"
+
+# A gate the hook announced but the screen does not show (a race, a redraw): no key.
+mkdir -p "$TMP/seed.gaterace/hooks"; : > "$TMP/seed.gaterace/hooks/gate.pending"
+FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run gaterace
+! acted ' Enter$' && ! acted ' 1 ' && ok "gate announced but no menu on screen -> NO key sent" || no "gate race -> keys sent: $(tr '\n' ';' < "$ACTIONS")"
+
+# ---- the single-instance lock must never lock the watchdog out -----------------
+FIX_FLOCK_FAIL=1 FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run lockleak
+grep -q 'lock_leaked' "$TMP/state.lockleak/flight-doctor.log" 2>/dev/null && grep -q 'flight: ALIVE' <<<"$OUT" && ok "lock held by no doctor (leaked handle) -> retired, run continues" || no "leaked lock -> run did not continue: $(tail -1 <<<"$OUT")"
+[ -f "$TMP/state.lockleak/doctor.lock.leaked" ] && ok "leaked lock file kept aside as evidence" || no "leaked lock file not kept"
+
+FIX_FLOCK_FAIL=9 FIX_OTHER_DOCTOR=1 FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run lockbusy
+grep -q 'another flight-doctor is running' <<<"$OUT" && ! grep -q 'lock_' "$TMP/state.lockbusy/flight-doctor.log" 2>/dev/null && ok "another doctor holds the lock -> this run skips, quietly the first time" || no "busy lock -> wrong: $(tail -1 <<<"$OUT")"
+
+mkdir -p "$TMP/seed.lockstale"; echo $(( $(date +%s) - 3600 )) > "$TMP/seed.lockstale/lock.skips"
+FIX_FLOCK_FAIL=9 FIX_OTHER_DOCTOR=1 FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run lockstale
+grep -q 'lock_stale' "$TMP/state.lockstale/flight-doctor.log" 2>/dev/null && ok "lock held for an hour -> logged as an error, not skipped in silence" || no "stale lock -> silent"
+
+[ "$(grep -c 'new-session -d -s "$SESSION" "$LAUNCHER".* 9>&-' "$DOC")" = 2 ] && ok "both launch paths close the lock handle (9>&-)" || no "a launch path keeps the lock handle open"
 
 echo
 echo "==================================================="
