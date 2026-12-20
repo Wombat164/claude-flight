@@ -12,9 +12,10 @@ Three things now stand against it.
 
 ## 1. The lock cannot leak, and a leaked one is retired
 
-The launch closes the lock handle before it starts tmux. If the lock is taken
-anyway while no other `flight-doctor` process exists, the run retires that lock
-file, takes a fresh one, logs `lock_leaked` and carries on. If another
+The launch closes the lock handle before it starts tmux. The run that holds the
+lock writes its process id beside it. If the lock is taken while that process
+is gone, nobody is working under it: the run retires that lock file, takes a
+fresh one, logs `lock_leaked` and carries on. If another
 `flight-doctor` really holds it for more than ten minutes
 (`FLIGHT_LOCK_STALE_SECS`), that is logged as `lock_stale` and alerted.
 

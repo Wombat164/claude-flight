@@ -38,8 +38,11 @@ nothing about either. Both are fixed, and both now have a test that can fail.
 - Words on screen are no longer a prompt. Reading this project's own source in
   the session (the trust phrase, a gate-looking line, a denylisted command)
   stopped every run at a false hold with a false alert.
-- The word "Waiting" inside a sentence restarted a healthy session. Only a
-  status line that starts with it counts.
+- The word "Waiting" in ordinary text restarted a healthy session. Only a
+  status line that is just that word counts (`FLIGHT_WAITING_RE` for another
+  wording).
+- The lock names its owner, so a live watchdog keeps it under any name and a
+  full disk cannot hand it to a second one.
 - A full disk blinded the restart and relaunch breakers and the alert cooldown
   (a restart storm, an alert per run). A restart that cannot be recorded is not
   done; an alert whose cooldown cannot be recorded is not sent.

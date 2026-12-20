@@ -12,6 +12,23 @@ while its dangerous part was not on screen, a command wrapped over two rows
 passed the denylist, several realistic destructive commands were not on it,
 and a menu was answered by position instead of by what was highlighted.
 
+### Known holes in `FLIGHT_APPROVE=pane` (open, by nature)
+
+A second review, after the fixes, still got requests approved. These are not
+bugs to patch; they are what reading a screen cannot know:
+
+- **Any menu that looks like a gate is answered.** A question Claude asks you
+  with the options "1. Yes / 2. No", or a plan approval, is drawn like a
+  permission prompt. The watchdog would answer it "Yes" for you.
+- **What is not on screen is not checked.** A long request whose dangerous part
+  has scrolled off, with a line of dashes further down that passes for the top
+  of the dialog, is approved.
+- **A token cut over more than two rows** is not rejoined.
+- The denylist is a list.
+
+This is why the mode is off by default and will be removed. Do not turn it on
+for a session that can reach anything you would mind losing.
+
 ## The one thing to understand
 
 **Auto-approval is not a security boundary.** With `FLIGHT_APPROVE=pane`, flight-doctor approves any

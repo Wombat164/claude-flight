@@ -104,9 +104,12 @@ Hence M7. A gate whose opening rule line is not on screen is not answered: it is
 held and you are told (`gate_hold`). The denylist reads the request row by row,
 with the rows joined, and with each pair of rows glued together.
 
-This is still reading a screen. A request can contain a line that imitates the
-rule line, so M7 guards against accident, not against a request built to
-deceive. If you do not need the watchdog to answer gates, turn that off
+This is still reading a screen, and a second review showed how far that goes.
+A heredoc with a line of dashes passes for the top of the dialog. A question
+Claude asks you with "1. Yes / 2. No" is drawn like a permission prompt and
+would be answered "Yes". M7 guards against accident, not against a screen
+that means something else than it shows. The open holes are listed in
+[SECURITY.md](https://github.com/Wombat164/claude-flight/blob/main/SECURITY.md). If you do not need the watchdog to answer gates, turn that off
 (`FLIGHT_APPROVE=off`) and let Claude Code's own auto mode and permission rules
 decide; they see the command itself.
 

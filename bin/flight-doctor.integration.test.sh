@@ -311,6 +311,31 @@ FIX_APPROVE=off FIX_PANE="$P_ROUT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run 
 FIX_FLOCK_FAIL=1 FIX_OTHER_DOCTOR=1 FIX_COMM=tail FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run lockname
 grep -q 'lock_leaked' "$TMP/state.lockname/flight-doctor.log" 2>/dev/null && ok "leaked lock + a process that only carries the name -> still retired" || no "a log tail was taken for another watchdog"
 
+# ---- second adversarial pass -----------------------------------------------------
+# A message bullet or a tool-result marker in front of a SENTENCE is not the wedge.
+P_WAITB="$TMP/p_waitb"; printf '%s\n' "⏺ Waiting for the CI pipeline; I will check back in ten minutes." "  ⎿  Waiting for run 1234 to complete..." "" "  ❯ " "  accept edits on" > "$P_WAITB"
+FIX_PANE="$P_WAITB" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run waitbullet
+! acted 'kill ' && ok "'Waiting ...' sentence behind a bullet or marker -> NOT restarted" || no "bulleted 'Waiting' sentence -> restarted"
+
+# A line of dashes inside the request (a heredoc) must not hide the command above it.
+P_DASH="$TMP/p_dash"; printf '%s\n' "$R" " Bash command" "   sudo rm -rf /etc" "   cat > notes.md <<EOF" "   ----------" "   EOF" "" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_DASH"
+FIX_PANE="$P_DASH" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run dashline
+! acted ' Enter$' && grep -qiE 'MUTATION' <<<"$OUT" && ok "dash line inside the request -> the command above it is still seen, held" || no "dash line hid the command: $(tr '\n' ';' < "$ACTIONS")"
+
+# A backslash line continuation between the command and its target.
+P_CONT="$TMP/p_cont"; printf '%s\n' "$R" " Bash command" "   sudo rm -rf \\" "     /etc" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_CONT"
+FIX_PANE="$P_CONT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run continuation
+! acted ' Enter$' && grep -qiE 'MUTATION' <<<"$OUT" && ok "backslash line continuation -> held" || no "line continuation slipped past: $(tr '\n' ';' < "$ACTIONS")"
+
+# The lock names its owner. A live owner keeps it, whatever it is called; a dead one leaked it.
+mkdir -p "$TMP/seed.lockowner"; echo "$$" > "$TMP/seed.lockowner/doctor.lock.pid"
+FIX_FLOCK_FAIL=9 FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run lockowner
+grep -q 'another flight-doctor is running' <<<"$OUT" && [ ! -f "$TMP/state.lockowner/doctor.lock.leaked" ] && ok "lock owner alive (under any name) -> not taken from it" || no "lock taken from a live owner"
+mkdir -p "$TMP/seed.lockdead"; echo "4999999" > "$TMP/seed.lockdead/doctor.lock.pid"
+FIX_FLOCK_FAIL=1 FIX_OTHER_DOCTOR=1 FIX_COMM=bash FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run lockdead
+grep -q 'lock_leaked' "$TMP/state.lockdead/flight-doctor.log" 2>/dev/null && ok "lock owner dead -> leaked handle retired" || no "dead owner's lock not retired"
+[ "$(cat "$TMP/state.lockdead/doctor.lock.pid" 2>/dev/null)" != "4999999" ] && ok "the new owner wrote its own pid" || no "owner pid not rewritten"
+
 echo
 echo "==================================================="
 printf 'INTEGRATION: %d passed, %d failed\n' "$PASS" "$FAIL"

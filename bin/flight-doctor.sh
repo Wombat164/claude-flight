@@ -180,7 +180,7 @@ GATE_KW_RE='want to proceed|wants to (run|execute|create|edit|make)|permission|a
 # while a gate's content is collapsed -- the denylist would be blind to a command
 # hidden in the collapsed region. Expand (Ctrl+O) and re-read before deciding.
 COLLAPSE_RE='ctrl\+o to expand'
-WAITING_RE="${FLIGHT_WAITING_RE:-^[[:space:]]*[^[:alnum:][:space:]]?[[:space:]]*Waiting}"
+WAITING_RE='^[[:space:]]*[^[:alnum:][:space:]]?[[:space:]]*Waiting(…|\.\.\.)?[[:space:]]*$'; [ -n "${FLIGHT_WAITING_RE:-}" ] && WAITING_RE="$FLIGHT_WAITING_RE"
 # Login / auth / billing failures that a RESTART CANNOT FIX -- hold for a human
 # instead of kill+resume thrash. Kept tight to Claude Code's own UI strings so a
 # session legitimately working on auth-related code does not trip it.
@@ -210,7 +210,7 @@ deny_hit(){ # deny_hit TEXT
   t="$(tr -d "\"'" <<<"$1")"
   grep -qiE "$MUTATION_RE" <<<"$t" && return 0
   while IFS= read -r line; do
-    line="$(sed -e 's/^[[:space:]│|]*//' -e 's/[[:space:]│|]*$//' <<<"$line")"
+    line="$(sed -e 's/^[[:space:]│|]*//' -e 's/[[:space:]│|]*$//' -e 's/[[:space:]]*\\$//' <<<"$line")"   # also a trailing \ (line continuation)
     [ -n "$line" ] && { R[n]="$line"; n=$((n+1)); }
   done <<<"$t"
   [ "$n" -gt 1 ] || return 1
@@ -399,7 +399,10 @@ gate_assess(){
     return 0
   fi
   gate_confirmed "$1" || return 0
-  if deny_hit "$M_FRAME"; then G_STATE=catastrophic; G_WHY="the request matches the denylist"; return 0; fi
+  # The denylist reads the whole screen, not only the rows under the nearest
+  # rule-like line: a line of dashes INSIDE the request (a heredoc, a YAML
+  # separator) would otherwise hide the command above it.
+  if deny_hit "$1"; then G_STATE=catastrophic; G_WHY="the screen shows a command on the denylist"; return 0; fi
   if [ -z "$M_TOP" ]; then G_STATE=partial; G_WHY="the top of the request is not on screen"; return 0; fi
   if grep -qiE "$COLLAPSE_RE" <<<"$M_FRAME"; then G_STATE=collapsed; G_WHY="part of the request is folded away"; return 0; fi
   G_STATE=routine
@@ -417,7 +420,7 @@ confirm_option(){
       logev WARN "${name}_unread" "menu not readable ($M_WHY) -> no key sent"; return 1
     fi
     if [ "$deny" = deny ]; then
-      if deny_hit "$M_FRAME"; then
+      if deny_hit "$p"; then
         logev WARN "${name}_changed" "the screen now shows a catastrophic-looking command -> not confirming"; return 2
       fi
       if [ -z "$M_TOP" ] || grep -qiE "$COLLAPSE_RE" <<<"$M_FRAME"; then
@@ -731,16 +734,26 @@ if [ "$RO" != "--status" ]; then
       # Held. By a doctor (a manual run beside the timer's), or by a handle that
       # leaked into something long-lived? Ask the process table, without a
       # subshell (a $(...) fork carries this script's own command line).
-      # A doctor is a SHELL running this script: `tail -f flight-doctor.log`, an
-      # editor on the script or `journalctl -u flight-doctor` only carry the name.
-      pgrep -f 'flight-doctor' > "$STATE_DIR/lock.others" 2>/dev/null || true
+      # The owner wrote its pid under the lock. A live owner is a doctor at work,
+      # whatever name it was started under; a dead one cannot be holding anything,
+      # so the handle leaked. Without a readable pid (an older version, a disk that
+      # was full) fall back to the process table: a doctor is a SHELL running this
+      # script (`tail -f flight-doctor.log` or an editor only carry the name), and
+      # not a child of this run.
       _others=0
-      while read -r _p; do
-        [ -n "$_p" ] && [ "$_p" != "$$" ] && [ "$_p" != "$PPID" ] || continue
-        case "$(basename "$(ps -o comm= -p "$_p" 2>/dev/null)" 2>/dev/null)" in
-          bash|sh|dash|ksh|zsh|flight-doctor*) _others=1 ;;
-        esac
-      done < "$STATE_DIR/lock.others"
+      _owner="$(tr -cd '0-9' < "$STATE_DIR/doctor.lock.pid" 2>/dev/null)"
+      if [ -n "$_owner" ]; then
+        if [ -d /proc ]; then [ -d "/proc/$_owner" ] && _others=1
+        else ps -p "$_owner" >/dev/null 2>&1 && _others=1; fi
+      else
+        for _p in $(pgrep -f 'flight-doctor' 2>/dev/null); do
+          [ "$_p" != "$$" ] && [ "$_p" != "$PPID" ] || continue
+          [ "$(ps -o ppid= -p "$_p" 2>/dev/null | tr -cd '0-9')" = "$$" ] && continue
+          case "$(basename "$(ps -o comm= -p "$_p" 2>/dev/null)" 2>/dev/null)" in
+            bash|sh|dash|ksh|zsh|flight-doctor*) _others=1 ;;
+          esac
+        done
+      fi
       if [ "$_others" = 0 ]; then
         # No other doctor exists, so nobody is working under this lock: it is a
         # leaked handle and would never be released. Retire that file (the lock is
@@ -766,6 +779,9 @@ if [ "$RO" != "--status" ]; then
       fi
     fi
     rm -f "$STATE_DIR/lock.skips" "$STATE_DIR/lock.others" 2>/dev/null || true
+    # Name the owner. If that cannot be written (full disk), leave no stale name behind.
+    echo "$$" > "$STATE_DIR/doctor.lock.pid" 2>/dev/null
+    [ "$(cat "$STATE_DIR/doctor.lock.pid" 2>/dev/null)" = "$$" ] || rm -f "$STATE_DIR/doctor.lock.pid" 2>/dev/null
   else
     # macOS / no flock: atomic mkdir lock with stale-lock reclaim (a crashed run
     # leaves the dir; reclaim it after 5 min so the watchdog never wedges itself).
@@ -974,9 +990,10 @@ if [ "$crashes" -ge 2 ] && claude_young_or_absent; then
 fi
 
 # 5. Wedged TUI: "Waiting..." (no spinner clock) + no child + flat CPU + frozen frame.
-# The wedge shows as a STATUS line that starts with "Waiting" near the bottom of
-# the screen. The word inside a sentence ("Done. Waiting for CI...") is not it,
-# and restarting a healthy idle session over it repeats: the text comes back.
+# The wedge shows as a STATUS line that is just "Waiting" near the bottom of the
+# screen. A sentence that contains or starts with the word ("Waiting for CI; I
+# will check back") is ordinary text, and restarting a healthy idle session over
+# it repeats: the text comes back. Another wording: FLIGHT_WAITING_RE.
 if tail -n 10 <<<"$p" | grep -qE "$WAITING_RE" && [ -z "$(spinner_elapsed)" ] && [ -n "$(flightpid)" ]; then
   P="$(flightpid)"; kids="$(kids_of "$P")"
   # integer-truncate %cpu (locale may use a comma decimal) for a portable compare
