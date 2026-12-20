@@ -761,7 +761,7 @@ if [ "$RO" != "--status" ]; then
         exec 9>&-
         mv -f "$STATE_DIR/doctor.lock" "$STATE_DIR/doctor.lock.leaked" 2>/dev/null || true
         exec 9>"$STATE_DIR/doctor.lock"
-        if ! flock -n 9 || ! [ "$STATE_DIR/doctor.lock" -ef "/dev/fd/9" ]; then
+        if ! flock -n 9; then
           say "lock contended while retiring a leaked one -> skipping this run"; exit 0
         fi
         logev ERROR lock_leaked "the lock was held by a process that is not a flight-doctor (a leaked handle): retired it, took a fresh lock"
