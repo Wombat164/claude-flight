@@ -20,11 +20,13 @@ that misbehaves on purpose:
 - a menu that is reordered or replaced after the first key
 - a dangerous command that appears on screen between two keys
 - menu-looking text inside the command being asked about
+- a request whose top has scrolled off the screen
+- a dangerous command wrapped over two rows, at a word or inside one
 - screens of garbage, including regex and shell metacharacters
 
 It checks properties, not examples: only Down, Up and Enter are ever sent; at
 most one Enter; that Enter lands on the wanted option as the simulator knows it,
-never while a denylisted command is on screen; success is reported only after
+never while a dangerous command is on screen or the top of the request is not; success is reported only after
 it; and a well-behaved menu is answered. The rules are in
 [the menu model](wiki/content/explanation/menu-model.md).
 

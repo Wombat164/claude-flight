@@ -65,6 +65,10 @@ One line per event in `$FLIGHT_LOG`, with a severity and a stable key.
 | `trust_drift`, `gate_drift` | a move key did not move the highlight one line closer; no Enter sent |
 | `trust_stuck` | Enter was sent on the highlighted "Yes" but the prompt is still there |
 | `gate_changed` | the capture that would have been confirmed shows a denylisted command; not confirmed |
+| `gate_partial` | the request was no longer on screen in full at the moment of confirming; not confirmed |
+| `gate_hold` | a gate was not answered: its top is off screen, part is folded away, or its menu is unclear |
+| `state_write` | a restart or relaunch could not be recorded (disk full?); not done blind |
+| `rc_pending` | restarted, but Remote Control shows no connection yet; the next run looks again |
 
 **Gates and pin**
 

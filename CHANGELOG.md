@@ -27,6 +27,27 @@ nothing about either. Both are fixed, and both now have a test that can fail.
   ten minutes is an error and an alert (`lock_stale`).
 - A trust prompt that cannot be answered is held for a person. Before, the run
   went on and could restart the session sitting on it.
+- A permission gate is answered only when its whole request is on screen. A long
+  request whose dangerous first line had scrolled off was approved on the
+  visible rest; a command wrapped over two rows matched no denylist pattern.
+  Such a gate is now held and reported (`gate_hold`), and the denylist reads the
+  request with its rows joined.
+- Denylist: `git -C dir push`, `kubectl delete` of anything but a named pod,
+  `terraform apply -destroy`, `rm -r` of any top-level path or data mount, and
+  `find / -delete` were approved.
+- Words on screen are no longer a prompt. Reading this project's own source in
+  the session (the trust phrase, a gate-looking line, a denylisted command)
+  stopped every run at a false hold with a false alert.
+- The word "Waiting" inside a sentence restarted a healthy session. Only a
+  status line that starts with it counts.
+- A full disk blinded the restart and relaunch breakers and the alert cooldown
+  (a restart storm, an alert per run). A restart that cannot be recorded is not
+  done; an alert whose cooldown cannot be recorded is not sent.
+- "remote-control: re-established" was reported after a restart without
+  looking. It now says so only with a connection (`rc_pending` otherwise).
+- bash 3.2 (macOS) aborted on an empty array at the first alert, and the
+  aborted run counted as completed.
+- The lock for systems without `flock` is removed only by its owner.
 - A CRLF checkout broke every script; `.gitattributes` pins LF.
 
 ### Added
@@ -36,6 +57,7 @@ nothing about either. Both are fixed, and both now have a test that can fail.
 - A real-lock, real-tmux check that a launched server does not hold the lock.
 - `last_pass` stamp and `FLIGHT_HEARTBEAT_URL` (a dead man's switch check-in) at
   the end of every run that got past the lock; `--selftest` fails on a stale stamp.
+- `FLIGHT_APPROVE=pane|off`: `off` makes the watchdog answer no permission gate.
 - `FLIGHT_WORKDIR` for the launcher. Claude Code never remembers trust for the
   home directory; `--selftest` warns when the session runs there.
 

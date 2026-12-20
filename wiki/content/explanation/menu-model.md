@@ -28,6 +28,7 @@ afterwards.
 | M4 | Every move is checked: the highlight must come exactly one line closer. A key that did something else ends the attempt, without an Enter. |
 | M5 | Enter is sent only while the highlight is on the wanted option. |
 | M6 | Success is logged only after it is seen. For the trust prompt that means the prompt is gone. |
+| M7 | A permission gate is confirmed only when its whole request is on screen: the rule line that opens the dialog is visible above the menu, nothing in it is folded away, and the denylist clears it read as one command, also when the command is wrapped over two rows. |
 
 An unreadable menu gets no key at all. The run logs why and, for the trust
 prompt, alerts and holds: nothing further down may restart a session that is
@@ -91,6 +92,23 @@ never happen:
 
 and that a well-behaved menu within reach is answered, so the rest is not
 satisfied by doing nothing. A failure prints its seed.
+
+## What it cannot see, it does not approve
+
+An independent review broke an earlier form of this in two ways. A long request
+pushed its dangerous first line off the top of the screen, and the visible rest
+was approved. And a command that the interface wrapped over two rows matched no
+pattern, because each row was checked alone.
+
+Hence M7. A gate whose opening rule line is not on screen is not answered: it is
+held and you are told (`gate_hold`). The denylist reads the request row by row,
+with the rows joined, and with each pair of rows glued together.
+
+This is still reading a screen. A request can contain a line that imitates the
+rule line, so M7 guards against accident, not against a request built to
+deceive. If you do not need the watchdog to answer gates, turn that off
+(`FLIGHT_APPROVE=off`) and let Claude Code's own auto mode and permission rules
+decide; they see the command itself.
 
 ## What the model does not cover
 

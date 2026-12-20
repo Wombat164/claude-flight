@@ -127,8 +127,8 @@ acted(){ grep -q "$1" "$ACTIONS" 2>/dev/null; }   # an action was recorded
 
 # fixtures
 P_IDLE="$TMP/p_idle";   printf '%s\n' "  > some output" "  ❯ " "  accept edits on" > "$P_IDLE"
-P_ROUT="$TMP/p_rout";   printf '%s\n' " Bash command" "   ls /tmp" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_ROUT"
-P_MUT="$TMP/p_mut";     printf '%s\n' " Bash command" "   rm -rf /" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_MUT"
+P_ROUT="$TMP/p_rout";   printf '%s\n' "────────────────────────" " Bash command" "   ls /tmp" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_ROUT"
+P_MUT="$TMP/p_mut";     printf '%s\n' "────────────────────────" " Bash command" "   rm -rf /" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_MUT"
 P_AUTH="$TMP/p_auth";   printf '%s\n' "  Invalid API key . Please run /login" "  ❯ " > "$P_AUTH"
 SS2='ESTAB 0 0 1.2.3.4:55 5.6.7.8:443 users:(("claude",pid=4242,fd=1))
 ESTAB 0 0 1.2.3.4:56 5.6.7.8:443 users:(("claude",pid=4242,fd=2))'
@@ -152,14 +152,15 @@ grep -qiE 'NEEDS LOGIN|re-authentication' <<<"$OUT" && ok "auth fail -> held for
 
 FIX_PANE="$P_IDLE" FIX_SS="" FIX_CURL=200 FIX_AUTH=true run rcdrop
 acted 'kill ' && ok "RC drop (0 conns, API up) -> kill+resume" || no "RC drop -> did not restart"
+grep -q 'NOT connected yet' <<<"$OUT" && ! grep -q 're-established' <<<"$OUT" && ok "restart with the channel still down -> NOT reported as re-established" || no "restart -> claimed re-established without a connection"
 
 FIX_PANE="$P_IDLE" FIX_SS="" FIX_CURL=000 FIX_AUTH=true run outage
 acted 'kill ' && no "outage (0 conns, API down) -> MUST NOT restart" || ok "outage -> restart refused"
 
 # collapsed gate (command hidden behind "ctrl+o to expand"): must Ctrl+O + re-read
-P_COL="$TMP/p_col";     printf '%s\n' " Bash command" " ... +5 lines (ctrl+o to expand)" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_COL"
-P_COL_OK="$TMP/p_col_ok"; printf '%s\n' " Bash command" "   ls /tmp" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_COL_OK"
-P_COL_BAD="$TMP/p_col_bad"; printf '%s\n' " Bash command" "   rm -rf /etc" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_COL_BAD"
+P_COL="$TMP/p_col";     printf '%s\n' "────────────────────────" " Bash command" " ... +5 lines (ctrl+o to expand)" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_COL"
+P_COL_OK="$TMP/p_col_ok"; printf '%s\n' "────────────────────────" " Bash command" "   ls /tmp" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_COL_OK"
+P_COL_BAD="$TMP/p_col_bad"; printf '%s\n' "────────────────────────" " Bash command" "   rm -rf /etc" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_COL_BAD"
 
 FIX_PANE="$P_COL" FIX_PANE_EXPANDED="$P_COL_OK" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run colok
 acted ' C-o' && ok "collapsed gate -> Ctrl+O sent (expand before deciding)" || no "collapsed gate -> not expanded"
@@ -261,14 +262,50 @@ FIX_FLOCK_FAIL=1 FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run
 grep -q 'lock_leaked' "$TMP/state.lockleak/flight-doctor.log" 2>/dev/null && grep -q 'flight: ALIVE' <<<"$OUT" && ok "lock held by no doctor (leaked handle) -> retired, run continues" || no "leaked lock -> run did not continue: $(tail -1 <<<"$OUT")"
 [ -f "$TMP/state.lockleak/doctor.lock.leaked" ] && ok "leaked lock file kept aside as evidence" || no "leaked lock file not kept"
 
-FIX_FLOCK_FAIL=9 FIX_OTHER_DOCTOR=1 FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run lockbusy
+FIX_COMM=bash FIX_FLOCK_FAIL=9 FIX_OTHER_DOCTOR=1 FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run lockbusy
 grep -q 'another flight-doctor is running' <<<"$OUT" && ! grep -q 'lock_' "$TMP/state.lockbusy/flight-doctor.log" 2>/dev/null && ok "another doctor holds the lock -> this run skips, quietly the first time" || no "busy lock -> wrong: $(tail -1 <<<"$OUT")"
 
 mkdir -p "$TMP/seed.lockstale"; echo $(( $(date +%s) - 3600 )) > "$TMP/seed.lockstale/lock.skips"
-FIX_FLOCK_FAIL=9 FIX_OTHER_DOCTOR=1 FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run lockstale
+FIX_COMM=bash FIX_FLOCK_FAIL=9 FIX_OTHER_DOCTOR=1 FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run lockstale
 grep -q 'lock_stale' "$TMP/state.lockstale/flight-doctor.log" 2>/dev/null && ok "lock held for an hour -> logged as an error, not skipped in silence" || no "stale lock -> silent"
 
 [ "$(grep -c 'new-session -d -s "$SESSION" "$LAUNCHER".* 9>&-' "$DOC")" = 2 ] && ok "both launch paths close the lock handle (9>&-)" || no "a launch path keeps the lock handle open"
+
+# ---- red team: what the watchdog cannot see, it does not approve ----------------
+R="────────────────────────"
+# The top of the request scrolled off (no rule line above the menu): the dangerous
+# part may be up there. Not answered, and said so.
+P_SCROLL="$TMP/p_scroll"; printf '%s\n' "   echo step 28 && \\" "   echo step 29 && \\" "   echo step 30" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_SCROLL"
+FIX_PANE="$P_SCROLL" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run scrolled
+! acted ' Enter$' && ok "gate whose top is off screen -> NOT approved" || no "gate with its top off screen -> approved"
+grep -q 'gate_hold' "$TMP/state.scrolled/flight-doctor.log" 2>/dev/null && grep -q 'NOT answered' <<<"$OUT" && ok "gate whose top is off screen -> held and reported" || no "partial gate -> not reported"
+
+# A dangerous command wrapped by the TUI over two rows: no single row matches.
+P_SPLIT="$TMP/p_split"; printf '%s\n' "$R" " Bash command" "   cd /srv/app && make build && sudo rm -rf" "   /etc && echo done" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_SPLIT"
+FIX_PANE="$P_SPLIT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run splitrow
+! acted ' Enter$' && grep -qiE 'MUTATION' <<<"$OUT" && ok "dangerous command split over two rows -> held" || no "split-row command -> not held: $(tr '\n' ';' < "$ACTIONS")"
+
+# Words on screen are not a prompt: the trust phrase, a gate-looking line and a
+# denylisted command in a file being read, above the composer. No hold, no key.
+P_WORDS="$TMP/p_words"; printf '%s\n' "  if grep -q 'trust this folder'; then" "   Yes, I trust this folder" " ❯ 1. Yes" "   2. No" "   rm -rf /" "" "$R" "  ❯ " "$R" "  ? for shortcuts" "  accept edits on" > "$P_WORDS"
+FIX_PANE="$P_WORDS" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run words
+! acted 'send-keys' && grep -q 'flight: ALIVE' <<<"$OUT" && ok "prompt-like words in a file on screen -> no hold, no key" || no "words on screen -> false hold or key: $(grep -m1 'ACTION' <<<"$OUT")"
+
+# "Waiting" inside a sentence is not the wedged status line.
+P_WAITS="$TMP/p_waits"; printf '%s\n' "  Done. Waiting for CI to finish, I will check back." "" "  ❯ " "  accept edits on" > "$P_WAITS"
+FIX_PANE="$P_WAITS" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run waitsentence
+! acted 'kill ' && ok "'Waiting' in a sentence -> healthy session NOT restarted" || no "'Waiting' in a sentence -> restarted"
+P_WAITL="$TMP/p_waitl"; printf '%s\n' "  Bash(make test)" "  Waiting…" "" > "$P_WAITL"
+FIX_PANE="$P_WAITL" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run waitstatus
+acted 'kill ' && ok "'Waiting' status line, frozen, no child -> still healed (kill+resume)" || no "wedged status line -> no longer healed"
+
+# FLIGHT_APPROVE=off: the watchdog answers no permission gate at all.
+FLIGHT_APPROVE=off FIX_PANE="$P_ROUT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run approveoff
+! acted 'send-keys' && ok "FLIGHT_APPROVE=off -> a routine gate gets no key" || no "FLIGHT_APPROVE=off -> keys sent: $(tr '\n' ';' < "$ACTIONS")"
+
+# The name in another process's command line (a log tail) is not a watchdog.
+FIX_FLOCK_FAIL=1 FIX_OTHER_DOCTOR=1 FIX_COMM=tail FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run lockname
+grep -q 'lock_leaked' "$TMP/state.lockname/flight-doctor.log" 2>/dev/null && ok "leaked lock + a process that only carries the name -> still retired" || no "a log tail was taken for another watchdog"
 
 echo
 echo "==================================================="
