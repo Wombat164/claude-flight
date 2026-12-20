@@ -62,6 +62,7 @@ cat > "$S/ps" <<'EOF'
 #!/usr/bin/env bash
 a="$*"
 case "$a" in
+  *"-p 4999999"*) exit 1 ;;                # a pid that does not exist (no /proc on macOS: the script asks ps)
   *comm=*) echo "${FIX_COMM:-claude}" ;;
   *args=*) echo "claude --remote-control flight --settings x" ;;   # for flightpid's label anchor
   *%cpu=*) echo "${FIX_CPU:-0.0}" ;;
