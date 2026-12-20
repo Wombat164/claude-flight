@@ -18,6 +18,9 @@ without you.
 - [Getting started](tutorials/getting-started) -- install it and watch it heal something.
 - [Run it under systemd](how-to/run-under-systemd) -- the deployment that actually survives a reboot.
 - [Configuration](reference/configuration) -- every environment variable.
+- [How it answers a menu](explanation/menu-model): the rules that keep a changed screen from becoming a wrong answer.
+- [Watch the watchdog](how-to/watch-the-watchdog): being told when the watchdog itself stops.
+- [Stop the trust prompt coming back](how-to/stop-the-trust-prompt): give the session its own folder.
 - [Why not just a supervisor?](explanation/why-not-a-supervisor) -- what this does that systemd cannot.
 
 ## What it actually does

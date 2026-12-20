@@ -22,6 +22,7 @@ echo "== container acceptance test on $IMG =="
   bash bin/flight-doctor.test.sh             | tail -1
   bash bin/flight-doctor.integration.test.sh | tail -1
   bash bin/flight-doctor.live.test.sh        | tail -1
+  bash bin/flight-doctor.fuzz.test.sh        | tail -1
   echo -n 'dry --selftest (no session, fresh install): '
   FLIGHT_CONF=/dev/null bash bin/flight-doctor.sh --selftest 2>&1 | tail -1 || true
 "

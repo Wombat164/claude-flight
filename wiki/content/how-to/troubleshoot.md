@@ -23,6 +23,19 @@ journalctl --user -u flight-doctor.service -n 30 --no-pager
 
 The cgroup trap. See [Run it under systemd](run-under-systemd).
 
+## Every run says "another flight-doctor is running"
+
+Once in a while is two runs overlapping. Every run is a watchdog locked out: see
+[Watch the watchdog](watch-the-watchdog). From 0.3.0 a leaked lock is retired by
+the next run (`lock_leaked` in the log).
+
+## "trust prompt needs you"
+
+The trust prompt is on screen and could not be read by the rules in
+[How it answers a menu](../explanation/menu-model), so no key was sent. The log
+line (`trust_unread`, `trust_drift` or `trust_stuck`) says why. Attach and answer
+it, then see [Stop the trust prompt coming back](stop-the-trust-prompt).
+
 ## It never starts at all after a reboot
 
 `loginctl enable-linger "$USER"` was never run, so the user manager does not

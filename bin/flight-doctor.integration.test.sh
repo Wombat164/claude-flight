@@ -232,6 +232,13 @@ grep -q 'trust_unread' "$TMP/state.trustblind/flight-doctor.log" 2>/dev/null && 
 FIX_PANE="$P_TR_YES" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run truststuck
 grep -q 'trust_stuck' "$TMP/state.truststuck/flight-doctor.log" 2>/dev/null && ! grep -q ' trust .*accepted' "$TMP/state.truststuck/flight-doctor.log" && ok "prompt still there after Enter -> stuck, NOT logged as accepted" || no "stuck trust prompt -> wrongly logged"
 
+# The REAL prompt, captured from Claude Code (path replaced): an arrow list that
+# opens on "No, exit". A fixture per layout seen in the wild; add one when it changes.
+FX="$(cd "$(dirname "$0")" && pwd)/fixtures/trust-prompt-arrow-list.pane"
+P_FX_YES="$TMP/p_fx_yes"; sed -e 's/❯ No, exit/  No, exit/' -e 's/  Yes, I trust this folder/❯ Yes, I trust this folder/' "$FX" > "$P_FX_YES"
+FIX_PANE="$FX" FIX_PANE_AFTER_MOVE="$P_FX_YES" FIX_PANE_AFTER_ENTER="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run trustreal
+[ "$(grep 'send-keys' "$ACTIONS" | tr '\n' ';')" = "send-keys -t flight Down;send-keys -t flight Enter;" ] && ok "real captured trust prompt -> Down, then Enter on Yes" || no "real trust prompt -> keys: $(tr '\n' ';' < "$ACTIONS")"
+
 # Text that only LOOKS like a highlighted menu (printed by a command) above the
 # real menu, whose highlight is on another answer: the Enter would land on the
 # real one. Found by the fuzzer; the menu must be the last thing on screen.

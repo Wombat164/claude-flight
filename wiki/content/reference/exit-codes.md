@@ -35,7 +35,9 @@ One line per event in `$FLIGHT_LOG`, with a severity and a stable key.
 | `relaunch_died` | the relaunched session was already gone again |
 | `relaunch_flap` | relaunch breaker tripped; no longer relaunching |
 | `reboot` | host `boot_id` changed; breaker budgets reset |
-| `trust` | accepted the trust-folder prompt |
+| `trust` | accepted the trust-folder prompt, seen gone afterwards |
+| `lock_leaked` | the lock was held while no other watchdog exists (a leaked handle); retired, run continued |
+| `lock_stale` | another watchdog has held the lock longer than `FLIGHT_LOCK_STALE_SECS` |
 | `heartbeat` | periodic proof-of-life on an otherwise quiet run |
 | `log_rotate` | event log rotated |
 
@@ -59,12 +61,16 @@ One line per event in `$FLIGHT_LOG`, with a severity and a stable key.
 | `auth_skip` | auth check skipped |
 | `outage_hold` | the API is unreachable; a restart would not help |
 | `crashloop` | the wrapper is respawning a dying process |
+| `trust_unread`, `gate_unread` | the menu could not be read by the rules; no key sent (the line says why) |
+| `trust_drift`, `gate_drift` | a move key did not move the highlight one line closer; no Enter sent |
+| `trust_stuck` | Enter was sent on the highlighted "Yes" but the prompt is still there |
+| `gate_changed` | the capture that would have been confirmed shows a denylisted command; not confirmed |
 
 **Gates and pin**
 
 | Key | When |
 |---|---|
-| `gate_approve` | approved a routine permission gate |
+| `gate_approve` | approved a routine permission gate, with the highlight read on "1. Yes" |
 | `gate_expand` | expanded a collapsed gate before deciding |
 | `resume_missing` | no resume-pin; a restart would start blank |
 | `resume_repin` | adopted a live session id from the hook sentinel |

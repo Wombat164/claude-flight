@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The watchdog answered a prompt wrongly and then locked itself out, and said
+nothing about either. Both are fixed, and both now have a test that can fail.
+
+### Fixed
+
+- Menus are answered by the highlighted option, never by position. `1` + Enter
+  confirmed "No, exit" on a trust prompt drawn as an arrow list, and logged
+  "accepted". The watchdog now reads the menu, moves to the wanted option,
+  checks each move, presses Enter once, and logs success only after the prompt
+  is gone. A menu it cannot read gets no key. See
+  `wiki/content/explanation/menu-model.md`.
+- Text that merely looks like a highlighted menu (printed by a command, above
+  the real menu) can no longer take the place of the menu. Found by the fuzzer.
+- The tmux server started by a relaunch inherited the single-instance lock and
+  held it for as long as the session lived, so every later run skipped itself
+  and exited 0. The launch closes the handle; a lock held while no other
+  watchdog exists is retired (`lock_leaked`); a lock another watchdog holds for
+  ten minutes is an error and an alert (`lock_stale`).
+- A trust prompt that cannot be answered is held for a person. Before, the run
+  went on and could restart the session sitting on it.
+- A CRLF checkout broke every script; `.gitattributes` pins LF.
+
+### Added
+
+- `bin/flight-doctor.fuzz.test.sh`: the menu rules against a simulated menu that
+  misbehaves; prints its seed.
+- A real-lock, real-tmux check that a launched server does not hold the lock.
+- `last_pass` stamp and `FLIGHT_HEARTBEAT_URL` (a dead man's switch check-in) at
+  the end of every run that got past the lock; `--selftest` fails on a stale stamp.
+- `FLIGHT_WORKDIR` for the launcher. Claude Code never remembers trust for the
+  home directory; `--selftest` warns when the session runs there.
+
+### Changed
+
+- A routine gate is approved with one Enter on the highlighted "1. Yes", no
+  digit. The hold message no longer suggests `send-keys '1' Enter`.
+
 ## [0.2.0] - 2026-07-28
 
 Cold start now survives. The watchdog could keep an existing session alive but

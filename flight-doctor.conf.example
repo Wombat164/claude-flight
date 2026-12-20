@@ -21,6 +21,9 @@
 # Tuning (all optional; defaults shown):
 # FLIGHT_STALL_SECS=180             # spinner age (s) before it counts as stalled
 # FLIGHT_HEARTBEAT_SECS=3600        # min gap between "all healthy" log lines
+# FLIGHT_WORKDIR="$HOME/flight"     # folder the session runs in (default: $HOME, where the trust
+#                                   # prompt returns at every launch); trust it once by hand
+# FLIGHT_HEARTBEAT_URL=             # dead man's switch: a GET at the end of every completed run
 # FLIGHT_ALERT_COOLDOWN_SECS=1800   # per-key alert rate limit
 # FLIGHT_FLAP_MAX=3                 # restarts allowed within the flap window...
 # FLIGHT_FLAP_WINDOW=1800           # ...before the circuit breaker trips

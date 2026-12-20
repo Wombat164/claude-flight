@@ -41,6 +41,14 @@ Both were cases where the *text the detector saw* differed from the *command
 that would run*. When you extend the denylist, assume that gap exists and look
 for it.
 
+## Menus are read, not assumed
+
+A menu is answered by the option that is highlighted, never by its position,
+and only when the menu can be read without doubt. An earlier version pressed
+`1` and Enter; when the trust prompt changed its layout that confirmed "No"
+while the log said "accepted". The rules, and the fuzzer that holds them, are
+in [How it answers a menu](menu-model).
+
 ## Two-signal gating
 
 Where a detector can be fooled by pane text alone, it is corroborated against
