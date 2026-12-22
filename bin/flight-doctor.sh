@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # flight-doctor -- one-shot "fix my flight session". Run with NO args.
-# Does, in order: ensure alive -> accept trust prompt -> heal harmless gates ->
-# report a waiting MUTATION gate -> recover a WEDGED "Waiting..." tool call
+# Does, in order: ensure alive -> accept trust prompt -> report a waiting
+# permission gate (it never answers one) -> recover a WEDGED "Waiting..." tool call
 # (kill+resume) -> bust a STALLED spinner (Escape, then kill+resume if needed)
 # -> detect a silently-DROPPED Remote Control channel (process alive but the
 # websocket died on idle) via the socket table and kill+resume it
@@ -32,6 +32,11 @@
 #                                            tmux server survives this service run
 #                                            (auto = only when run by systemd)
 #   FLIGHT_RESUME_FILE                       resume-pin path (shared with the launcher)
+#   FLIGHT_WORKDIR                           folder the session runs in (launcher)
+#   FLIGHT_HEARTBEAT_URL                     dead man's switch: a GET per completed run
+#   FLIGHT_LOCK_STALE_SECS / FLIGHT_PASS_STALE_SECS (600 / 600)  watchdog-stuck limits
+#   FLIGHT_MENU_MAX_MOVES / FLIGHT_MENU_TAIL_LINES (4 / 2)       menu reading limits
+#   FLIGHT_WAITING_RE                        the wedged status line
 set -uo pipefail
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 # The native installer puts `claude` in ~/.local/bin, which the systemd --user
@@ -100,15 +105,12 @@ if [ -z "${IS_MAC:-}" ]; then
 fi
 # file mtime as epoch seconds: GNU `stat -c %Y`, BSD (macOS) `stat -f %m` fallback.
 _mtime(){ stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
-# CATASTROPHIC-ONLY hold-list (user policy: routine yes, catastrophic no).
-# Everything NOT matching here is auto-approved (builds, render, podman run,
-# sudo rm of /tmp, kubectl get/delete pod, file writes, etc). Only the
-# irreversible/system-or-cluster-destroying ops below are held for a human.
-# Built in classes so it stays readable; matched against a WRAP-JOINED pane
-# (pane_j) so a long command cannot evade a token by splitting across rows.
-# General rm -rf under /home/* is still auto-approved EXCEPT the load-bearing
-# dirs below (repos / .ssh / .claude / .config / .local). Writes to any
-# protected paths are additionally subject to whatever write-guard hooks you add.
+# CATASTROPHIC list: which waiting permission gate is worth an URGENT alert. The
+# watchdog answers no gate at all; this only separates "a gate is waiting" from "a
+# gate that would destroy something is waiting". Only irreversible, system- or
+# cluster-destroying operations belong here. Built in classes so it stays readable;
+# matched against a WRAP-JOINED pane (pane_j) so a long command cannot evade a
+# token by splitting across rows. It is a list, so it is never complete.
 # Regex-escape the running user's $HOME so the load-bearing-home rule works
 # wherever home actually lives (Linux /home, macOS /Users, or a non-standard
 # path), not just /home. Generic /home/<any> and /Users/<any> are kept as
@@ -131,6 +133,12 @@ MUTATION_RE+='|git[[:space:]]+checkout[[:space:]]+(--[[:space:]]+)?\.|git[[:spac
 MUTATION_RE+='|(curl|wget)[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(ba)?sh'                                                    # pipe-to-shell remote exec
 MUTATION_RE+='|(tofu|terraform)[[:space:]]+destroy|ansible[^|]*(destroy|reset|wipe)'                                       # IaC destroy
 MUTATION_RE+='|apt[a-z-]*[[:space:]]+purge|snap[[:space:]]+remove'                                                         # package purge
+MUTATION_RE+='|\bgit([[:space:]]+(-[Cc][[:space:]]*[^[:space:]]+|--[a-z-]+(=[^[:space:]]+)?))+[[:space:]]+(push|reset[[:space:]]+--hard|clean[[:space:]]+-[a-zA-Z]*f)'  # git with options before the verb (git -C dir push)
+MUTATION_RE+='|kubectl[^|;&]*[[:space:]]delete[[:space:]]+(-|[^p[:space:]-]|p[^o])|kubectl[^|;&]*[[:space:]]delete[^|;&]*[[:space:]](--all|-A)([[:space:]]|$)'  # any delete but a named pod; anything with --all
+MUTATION_RE+='|(tofu|terraform)[[:space:]]+(apply|plan)[^|;&]*-destroy'                                                    # destroy by flag
+MUTATION_RE+='|rm([[:space:]]+-[^[:space:]]+)*[[:space:]]+(-[a-zA-Z]*r[a-zA-Z]*|--recursive)([[:space:]]+-[^[:space:]]+)*[[:space:]]+/[^/[:space:]]*/?([[:space:])*;&|]|$)'  # rm -r of ANY top-level path, globs included (/home, /mnt, /e*)
+MUTATION_RE+='|\bfind[[:space:]]+/([^/[:space:]]*/?)?[[:space:]][^|;&]*-(delete|exec[[:space:]]+rm)([[:space:]]|$)'                           # find / ... -delete
+MUTATION_RE+='|rm([[:space:]]+-[^[:space:]]+)*[[:space:]]+(-[a-zA-Z]*r[a-zA-Z]*|--recursive)([[:space:]]+-[^[:space:]]+)*[[:space:]]+/(mnt|media|srv|data|backups?)/[^/[:space:]]*/?([[:space:])*;&|]|$)'  # a whole mount or service tree
 # Extend the catastrophic denylist WITHOUT editing this script -- the built-ins
 # above are curated defaults; yours will differ. Both sources are OR'd in:
 #   FLIGHT_MUTATION_EXTRA  -- a single ERE of |-separated alternatives (env/config)
@@ -151,17 +159,12 @@ SPIN_RE='…[[:space:]]*\(([0-9]+m[[:space:]]*)?[0-9]+s'
 # "make this edit?", etc) shows the highlighted "1. Yes" menu cursor. Match that
 # rather than the per-tool question text, so all gate types are handled.
 GATE_RE='(❯|>)[[:space:]]*1\.[[:space:]]+Yes'
-# Two-signal corroboration for AUTO-APPROVE (claude-yolo lesson): a real,
-# approve-able gate has the cursor AND a "2. No" option or a permission/tool
-# keyword. Requiring a second signal stops a stray "1. Yes" in tool output or a
-# document from triggering a false approval. (The catastrophic HOLD path stays
-# broad -- it fires on the gate sentinel OR GATE_RE, since holding is always safe.)
+# A second signal: a real gate has the cursor AND a "2. No" option or a
+# permission/tool keyword, so a stray "1. Yes" in tool output or a document is not
+# reported as a waiting gate.
 GATE_NO_RE='(❯|>|[[:space:]])[[:space:]]*2\.[[:space:]]+No'
 GATE_KW_RE='want to proceed|wants to (run|execute|create|edit|make)|permission|allow once|Do you want|make this edit'
-# Claude Code collapses long content behind "(ctrl+o to expand)". NEVER auto-approve
-# while a gate's content is collapsed -- the denylist would be blind to a command
-# hidden in the collapsed region. Expand (Ctrl+O) and re-read before deciding.
-COLLAPSE_RE='ctrl\+o to expand'
+WAITING_RE='^[[:space:]]*[^[:alnum:][:space:]]?[[:space:]]*Waiting(…|\.\.\.)?[[:space:]]*$'; [ -n "${FLIGHT_WAITING_RE:-}" ] && WAITING_RE="$FLIGHT_WAITING_RE"
 # Login / auth / billing failures that a RESTART CANNOT FIX -- hold for a human
 # instead of kill+resume thrash. Kept tight to Claude Code's own UI strings so a
 # session legitimately working on auth-related code does not trip it.
@@ -179,6 +182,32 @@ pane_j(){ tmux capture-pane -t "$SESSION" -p -J 2>/dev/null; }
 # Wrap-joined pane with quotes stripped -- for the catastrophic match, so a
 # quoted target (rm -rf "/etc") cannot evade the denylist.
 pane_cmd(){ pane_j | tr -d "\"'"; }
+# Does the denylist match this text, read as ONE command? tmux joins only the rows
+# it wrapped itself (-J); a TUI that wraps its own text writes real line breaks, so
+# a command can sit on two rows ("... rm -rf" / "/etc ...") and no single row
+# matches. So match three readings: row by row, rows joined by a space (wrapped at
+# a word), and each pair of rows glued together (a token cut in two). More urgent
+# alerts, never fewer.
+deny_hit(){ # deny_hit TEXT
+  local t j line i n=0
+  local -a R=()
+  t="$(tr -d "\"'" <<<"$1")"
+  grep -qiE "$MUTATION_RE" <<<"$t" && return 0
+  while IFS= read -r line; do
+    line="$(sed -e 's/^[[:space:]│|]*//' -e 's/[[:space:]│|]*$//' -e 's/[[:space:]]*\\$//' <<<"$line")"   # also a trailing \ (line continuation)
+    [ -n "$line" ] && { R[n]="$line"; n=$((n+1)); }
+  done <<<"$t"
+  [ "$n" -gt 1 ] || return 1
+  j="${R[*]}"
+  grep -qiE "$MUTATION_RE" <<<"$j" && return 0
+  # one junction at a time glued without a space; the others keep theirs, so the
+  # word boundaries elsewhere in the command stay intact
+  for ((i=1; i<n; i++)); do
+    j="${R[*]:0:i}${R[*]:i}"
+    grep -qiE "$MUTATION_RE" <<<"$j" && return 0
+  done
+  return 1
+}
 # Resolve the flight claude pid. Anchored to the FULL invocation AND filtered by
 # comm=claude, so a stray process whose cmdline merely contains the pattern (an
 # editor, a grep, this very script) can never be selected and killed.
@@ -254,12 +283,127 @@ apifail_kind(){
 # sentinel (deterministic) OR the pane GATE_RE glyph (fallback). Sentinel-first
 # makes gate detection robust to a TUI restyle of the menu cursor.
 gate_pending(){ sentinel_fresh gate.pending "${FLIGHT_GATE_TTL:-120}"; }
-# A CONFIRMED, approve-able gate: the cursor AND a second signal (a No option or a
-# permission/tool keyword), OR the deterministic hook sentinel. Used for the
-# auto-APPROVE decision so a bare "1. Yes" in content can't trigger one.
+# A CONFIRMED gate: the cursor AND a second signal (a No option or a permission/tool
+# keyword), OR the deterministic hook sentinel. A bare "1. Yes" in content is none.
 gate_confirmed(){ # gate_confirmed "$pane"
   gate_pending && return 0
   grep -qE "$GATE_RE" <<<"$1" && { grep -qE "$GATE_NO_RE" <<<"$1" || grep -qiE "$GATE_KW_RE" <<<"$1"; }
+}
+# ---- menus: the model ---------------------------------------------------------
+# A menu is answered by what is HIGHLIGHTED, never by position. Its layout is the
+# TUI's to change: a trust prompt whose first option was "Yes" became an arrow
+# list opening on "No, exit", and a blind `1` + Enter then told the session to
+# exit while the log said "accepted". The rules (docs: explanation/menu-model.md;
+# bin/flight-doctor.fuzz.test.sh holds them against a simulated menu):
+#   M1  one capture decides: the highlight and the wanted option are read from the
+#       SAME capture, the last one before a key.
+#   M2  the menu is the unbroken block of lines around the wanted option. It must
+#       be at least two lines, hold exactly one highlighted line and the wanted
+#       option exactly once;
+#       anything else is unreadable and gets NO key.
+#       The menu is the last thing on screen: nothing menu-like below it.
+#   M3  the only keys are Down, Up and one Enter. Never a digit, never text.
+#   M4  every move is checked: the highlight must come exactly one line closer.
+#       A key that did something else ends the attempt, without an Enter.
+#   M5  Enter is sent only while the highlight is on the wanted option.
+#   M6  success is logged by the caller only after this returns 0; for a prompt
+#       that must disappear (STILL_RE) that means it was seen gone.
+# Option lines are anchored at the line start (after an optional box edge and the
+# selector), so the same words inside a command or a document are not an option.
+MENU_PFX='^[[:space:]│|]*'
+SEL_RE="${MENU_PFX}(❯|>)[[:space:]]+[^[:space:]]"
+BLANK_RE="${MENU_PFX}\$"
+OPT_TRUST_RE="${MENU_PFX}((❯|>)[[:space:]]+)?([0-9]+\\.[[:space:]]+)?Yes, I trust"
+OPT_YES_RE="${MENU_PFX}((❯|>)[[:space:]]+)?1\\.[[:space:]]+Yes"
+MENU_MAX_MOVES="${FLIGHT_MENU_MAX_MOVES:-4}"
+MENU_TAIL_LINES="${FLIGHT_MENU_TAIL_LINES:-2}"
+OPTLIKE_RE="${MENU_PFX}[0-9]+\.[[:space:]]"
+# menu_read CAPTURE WANT_RE -> 0 and M_HL / M_WL (line numbers) when the menu is
+# readable per M2; 1 and M_WHY otherwise.
+menu_read(){
+  local want="$2" line i=0 n b0 b1 hc=0 wc=0 tail_n=0
+  local -a L=()
+  M_HL=""; M_WL=""; M_WHY=""; M_CLASS=absent
+  while IFS= read -r line || [ -n "$line" ]; do i=$((i+1)); L[i]="$line"; done <<<"$1"
+  n=$i
+  for ((i=n; i>=1; i--)); do [[ ${L[i]} =~ $want ]] && { M_WL=$i; break; }; done
+  [ -n "$M_WL" ] || { M_WHY="the wanted option is not on screen"; return 1; }
+  b0=$M_WL; while [ "$b0" -gt 1 ] && ! [[ ${L[b0-1]} =~ $BLANK_RE ]]; do b0=$((b0-1)); done
+  b1=$M_WL; while [ "$b1" -lt "$n" ] && ! [[ ${L[b1+1]} =~ $BLANK_RE ]]; do b1=$((b1+1)); done
+  # M2b: the menu is the LAST thing on screen. Below it: at most MENU_TAIL_LINES
+  # lines (a key hint), none of them option-like. Otherwise text that merely looks
+  # like a menu (printed by a command, quoted in a document) could be read as the
+  # menu while the real one, below it, takes the Enter.
+  for ((i=b1+1; i<=n; i++)); do
+    [[ ${L[i]} =~ $BLANK_RE ]] && continue
+    tail_n=$((tail_n+1))
+    if [[ ${L[i]} =~ $SEL_RE ]] || [[ ${L[i]} =~ $OPTLIKE_RE ]]; then M_WHY="another menu-like line below the menu"; return 1; fi
+  done
+  [ "$tail_n" -le "$MENU_TAIL_LINES" ] || { M_WHY="$tail_n lines below the menu (limit $MENU_TAIL_LINES): it is not the last thing on screen"; return 1; }
+  [ "$b1" -gt "$b0" ] || { M_WHY="the wanted option stands alone (a menu has at least two lines)"; return 1; }
+  for ((i=b0; i<=b1; i++)); do
+    [[ ${L[i]} =~ $SEL_RE ]] && { hc=$((hc+1)); M_HL=$i; }
+    [[ ${L[i]} =~ $want ]] && wc=$((wc+1))
+  done
+  # From here on a menu IS there, as the last thing on screen; what remains can
+  # only make it unclear. (absent = no such prompt here; unclear = a person looks.)
+  M_CLASS=unclear
+  [ "$wc" -eq 1 ] || { M_WHY="the wanted option appears $wc times in the menu"; return 1; }
+  [ "$hc" -eq 1 ] || { M_WHY="$hc highlighted lines in the menu (need exactly 1)"; return 1; }
+  i=$(( M_WL - M_HL )); [ "$i" -lt 0 ] && i=$(( -i ))
+  [ "$i" -le "$MENU_MAX_MOVES" ] || { M_WHY="the highlight is $i lines from the wanted option (limit $MENU_MAX_MOVES)"; return 1; }
+  M_CLASS=ok
+  return 0
+}
+# The trust prompt is on screen (readable or not). Words alone do not count: the
+# phrase appears whenever someone reads this script or its docs in the session.
+trust_prompt(){ menu_read "$1" "$OPT_TRUST_RE" || [ "$M_CLASS" = unclear ]; }
+# Is a permission gate waiting, from ONE capture? The watchdog sends it NO key,
+# ever: Claude Code decides permissions from the command itself, which a screen
+# reader cannot do. Sets G_STATE:
+#   none          no gate menu here
+#   waiting       a gate is waiting for a person -> held, alerted
+#   catastrophic  the same, and the screen shows a command on the denylist ->
+#                 held, alerted with high priority
+gate_assess(){
+  G_STATE=none
+  menu_read "$1" "$OPT_YES_RE" || [ "$M_CLASS" = unclear ] || return 0
+  gate_confirmed "$1" || return 0
+  G_STATE=waiting
+  # The denylist reads the whole screen: more urgent alerts, never fewer.
+  if deny_hit "$1"; then G_STATE=catastrophic; fi
+  return 0
+}
+#   confirm_option NAME WANT_RE [STILL_RE]
+#     STILL_RE  the prompt must be gone afterwards, or it is not a success
+#   returns 0 = confirmed; 1 = nothing confirmed (reason logged as NAME_unread,
+#   NAME_drift or NAME_stuck).
+confirm_option(){
+  local name="$1" want="$2" still="${3:-}" p d="" expect="" moves=0
+  while :; do
+    p="$(pane_j)"
+    if ! menu_read "$p" "$want"; then
+      logev WARN "${name}_unread" "menu not readable ($M_WHY) -> no key sent"; return 1
+    fi
+    d=$(( M_WL - M_HL ))
+    if [ -n "$expect" ] && [ "$d" != "$expect" ]; then
+      logev WARN "${name}_drift" "a move key did not move the highlight as predicted (offset $d, expected $expect) -> no confirm sent"
+      return 1
+    fi
+    if [ "$d" -eq 0 ]; then
+      tmux send-keys -t "$SESSION" Enter; sleep "${FLIGHT_CONFIRM_WAIT:-3}"
+      if [ -n "$still" ] && grep -qE "$still" <<<"$(pane_j)"; then
+        logev WARN "${name}_stuck" "confirmed the highlighted option but the prompt is still there"; return 1
+      fi
+      return 0
+    fi
+    if [ "$moves" -ge "$MENU_MAX_MOVES" ]; then
+      logev WARN "${name}_unread" "highlight not on the wanted option after $moves moves -> no confirm sent"; return 1
+    fi
+    if [ "$d" -gt 0 ]; then tmux send-keys -t "$SESSION" Down; expect=$(( d - 1 ))
+    else tmux send-keys -t "$SESSION" Up; expect=$(( d + 1 )); fi
+    moves=$(( moves + 1 )); sleep 1
+  done
 }
 # The spinner's token-count annotation as a plain integer ("... 15.9k tokens" ->
 # 15900). A climbing count means the turn is PROGRESSING even when the visible
@@ -289,7 +433,7 @@ auth_ok(){
   command -v claude >/dev/null 2>&1 || return 0
   local to=(); command -v timeout >/dev/null 2>&1 && to=(timeout 15)
   local out rc
-  out="$("${to[@]}" claude auth status --json 2>/dev/null)"; rc=$?
+  out="$(${to[@]+"${to[@]}"} claude auth status --json 2>/dev/null)"; rc=$?
   [ "$rc" -eq 0 ] && grep -q '"loggedIn"[[:space:]]*:[[:space:]]*true' <<<"$out"
 }
 # Count of live outbound TLS (:443) connections the flight process holds. A
@@ -331,21 +475,28 @@ kill_resume(){ # kill_resume [reason]
   n=0; [ -f "$ff" ] && n="$(wc -l < "$ff" 2>/dev/null)"; n="${n//[^0-9]/}"; n="${n:-0}"
   if [ "$n" -ge "$FLAP_MAX" ]; then
     logev ERROR flap "restart suppressed: $n restarts within ${FLAP_WINDOW}s (flapping)"
-    alert flap high "flight: restart loop" "flight restarted $n times in $((FLAP_WINDOW/60))min (flapping). Auto-restart paused; needs a human."
+    alert flap high "flight: restart loop" "flight restarted $n times in $((FLAP_WINDOW/60))min (flapping). Auto-restart paused; needs a human." "$ESCALATION_COOLDOWN_SECS"
     say ">>> FLAPPING: $n restarts in ${FLAP_WINDOW}s -> auto-restart paused, escalating."
     return 1
   fi
   echo "$now" >> "$ff" 2>/dev/null || true
+  # A restart that cannot be recorded cannot be counted: on a full disk the file
+  # stays empty and the breaker above never trips. No record, no restart.
+  if [ "$(tail -n 1 "$ff" 2>/dev/null)" != "$now" ]; then
+    logev ERROR state_write "cannot record the restart in $ff (disk full? not writable?) -> not restarting"
+    alert state high "flight: watchdog cannot write its state" "The watchdog cannot write its state directory (disk full?), so it will not restart the session blind. Check the host."
+    say ">>> cannot record the restart (state directory not writable, disk full?) -> not restarting blind."
+    return 1
+  fi
   local P; P="$(flightpid)"
   logev WARN kill_resume "restarting (reason=$reason, oldpid=${P:-none})"
   [ -n "$P" ] && kill -TERM "$P"
   sleep 12
-  # Only answer the trust-folder prompt that --resume shows. Do NOT blind-press a
-  # gate: a resumed frame can re-render a (possibly catastrophic) permission menu,
-  # and pressing 1 would auto-approve it WITHOUT consulting the denylist. Anything
-  # else is left for the next cycle's settle/hold logic (which runs MUTATION_RE).
-  if grep -q "trust this folder" <<<"$(pane)"; then
-    tmux send-keys -t "$SESSION" '1' Enter
+  # Only answer the trust-folder prompt that --resume shows. A resumed frame can
+  # re-render a permission gate; like every gate it gets no key.
+  if trust_prompt "$(pane_j)"; then
+    confirm_option trust "$OPT_TRUST_RE" 'trust this folder' \
+      && logev INFO trust "accepted trust-folder prompt after resume (verified: prompt gone)"
   fi
   sleep 8; HEALED=1
   logev INFO kill_resume "restart complete (newpid=$(flightpid))"
@@ -368,14 +519,19 @@ launch_detached(){
     0) use=0 ;;
     *) [ -n "${INVOCATION_ID:-}" ] && use=1 ;;
   esac
+  # 9>&- on both: the tmux SERVER born here outlives this run, and a child inherits
+  # every open handle. With the single-instance lock (fd 9) open in it, the lock is
+  # held for as long as the session lives, and every later run skips itself as
+  # "another flight-doctor is running": the watchdog locks itself out by doing its
+  # job. Seen live: one relaunch after a reboot, then five weeks of silent skips.
   if [ "$use" = 1 ] && command -v systemd-run >/dev/null 2>&1; then
     if systemd-run --user --scope --collect --quiet -- \
-         tmux new-session -d -s "$SESSION" "$LAUNCHER" 2>/dev/null; then
+         tmux new-session -d -s "$SESSION" "$LAUNCHER" 2>/dev/null 9>&-; then
       return 0
     fi
     logev WARN launch_scope "systemd-run scope launch failed -> plain tmux fallback (server may not survive this service run)"
   fi
-  tmux new-session -d -s "$SESSION" "$LAUNCHER"
+  tmux new-session -d -s "$SESSION" "$LAUNCHER" 9>&-
 }
 
 # Self-heal the resume-pin: the hook layer records the live session id in the
@@ -440,8 +596,19 @@ alert(){ # alert KEY PRIORITY TITLE BODY [COOLDOWN_SECS]
   local key="$1" prio="$2" title="$3" body="$4" cool="${5:-$ALERT_COOLDOWN_SECS}"
   local cf="$STATE_DIR/alert.$key" now last
   mkdir -p "$STATE_DIR" 2>/dev/null || true
-  now="$(date +%s)"; last="$(cat "$cf" 2>/dev/null || echo 0)"
-  [ $(( now - ${last:-0} )) -lt "$cool" ] && return 0
+  now="$(date +%s)"; last="$(cat "$cf" 2>/dev/null || echo 0)"; last="${last:-0}"
+  [ $(( now - last )) -lt "$cool" ] && return 0
+  # Record the send BEFORE sending. If the stamp cannot be written (full disk) try
+  # a runtime directory; if that fails too, send nothing: an alert whose cooldown
+  # cannot be remembered repeats every run.
+  echo "$now" > "$cf" 2>/dev/null
+  if [ "$(cat "$cf" 2>/dev/null)" != "$now" ]; then
+    cf="${XDG_RUNTIME_DIR:-/tmp}/flight-alert.$(id -u).$FLIGHT_ID.$key"
+    last="$(cat "$cf" 2>/dev/null || echo 0)"; last="${last:-0}"
+    [ $(( now - last )) -lt "$cool" ] && return 0
+    echo "$now" > "$cf" 2>/dev/null
+    [ "$(cat "$cf" 2>/dev/null)" = "$now" ] || { say "(alert '$key' not sent: its cooldown cannot be recorded)"; return 0; }
+  fi
   # optional one-tap deep-link: FLIGHT_ALERT_CLICK becomes the ntfy Click action.
   # Point it at an AUTH-GATED, OUT-OF-BAND terminal (Teleport / ttyd / Cockpit /
   # SSH-web) -- NOT the claude.ai session URL, for two reasons: (1) alerts often
@@ -450,9 +617,10 @@ alert(){ # alert KEY PRIORITY TITLE BODY [COOLDOWN_SECS]
   # (2) the session URL is a bearer credential and the ntfy topic is shared/unauthed.
   local click=(); [ -n "${FLIGHT_ALERT_CLICK:-}" ] && click=(-H "Click: $FLIGHT_ALERT_CLICK")
   if curl -sf --max-time 10 -H "Title: [$FLIGHT_ID] $title" -H "Priority: $prio" \
-       -H "Tags: airplane" "${click[@]}" -d "$body" "$ALERT_URL" >/dev/null 2>&1; then
-    echo "$now" > "$cf" 2>/dev/null || true; logev INFO alert "ntfy sent key=$key prio=$prio"
+       -H "Tags: airplane" ${click[@]+"${click[@]}"} -d "$body" "$ALERT_URL" >/dev/null 2>&1; then
+    logev INFO alert "ntfy sent key=$key prio=$prio"
   else
+    echo "$last" > "$cf" 2>/dev/null || true     # not sent: give the cooldown back
     logev WARN alert "ntfy POST failed key=$key"
   fi
 }
@@ -472,6 +640,15 @@ selftest(){
     || chk WARN "$np panes in '$SESSION' -> ops hit the ACTIVE pane; keep claude's pane active/unsplit"
   local P; P="$(flightpid)"
   [ -n "$P" ] && chk OK "claude pid $P (comm-filtered)" || chk WARN "no 'claude --remote-control $RC_LABEL' pid"
+  local wd="${FLIGHT_WORKDIR:-$HOME}"
+  if [ "$wd" = "$HOME" ]; then
+    chk WARN "the session runs in the home directory: Claude Code asks to trust it at EVERY launch (set FLIGHT_WORKDIR to a folder trusted once)"
+  else chk OK "session folder $wd (not the home directory)"; fi
+  local lp; lp="$(cat "$STATE_DIR/last_pass" 2>/dev/null || echo 0)"
+  if [ "${lp:-0}" -gt 0 ] && [ $(( $(date +%s) - lp )) -gt "${FLIGHT_PASS_STALE_SECS:-600}" ]; then
+    chk FAIL "the watchdog's last completed run was $(( ($(date +%s) - lp) / 60 )) min ago: its timer is stopped or its runs are being skipped"
+  elif [ "${lp:-0}" -gt 0 ]; then chk OK "the watchdog completed a run $(( $(date +%s) - lp ))s ago"
+  else chk WARN "no completed watchdog run recorded yet"; fi
   [ -s "$RESUME_FILE" ] && chk OK "resume-pin present" || chk WARN "resume-pin missing/empty (restarts not lossless)"
   local v; v="$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
   if [ -z "$v" ]; then chk WARN "claude --version unreadable"
@@ -509,18 +686,89 @@ if [ "$RO" != "--status" ]; then
   mkdir -p "$STATE_DIR" 2>/dev/null || true
   if command -v flock >/dev/null 2>&1; then
     exec 9>"$STATE_DIR/doctor.lock"
-    flock -n 9 || { say "another flight-doctor is running -> skipping this run"; exit 0; }
+    if ! flock -n 9; then
+      # Held. By a doctor (a manual run beside the timer's), or by a handle that
+      # leaked into something long-lived? Ask the process table, without a
+      # subshell (a $(...) fork carries this script's own command line).
+      # The owner wrote its pid under the lock. A live owner is a doctor at work,
+      # whatever name it was started under; a dead one cannot be holding anything,
+      # so the handle leaked. Without a readable pid (an older version, a disk that
+      # was full) fall back to the process table: a doctor is a SHELL running this
+      # script (`tail -f flight-doctor.log` or an editor only carry the name), and
+      # not a child of this run.
+      _others=0
+      _owner="$(tr -cd '0-9' < "$STATE_DIR/doctor.lock.pid" 2>/dev/null)"
+      if [ -n "$_owner" ]; then
+        if [ -d /proc ]; then [ -d "/proc/$_owner" ] && _others=1
+        else ps -p "$_owner" >/dev/null 2>&1 && _others=1; fi
+      else
+        for _p in $(pgrep -f 'flight-doctor' 2>/dev/null); do
+          [ "$_p" != "$$" ] && [ "$_p" != "$PPID" ] || continue
+          [ "$(ps -o ppid= -p "$_p" 2>/dev/null | tr -cd '0-9')" = "$$" ] && continue
+          case "$(basename "$(ps -o comm= -p "$_p" 2>/dev/null)" 2>/dev/null)" in
+            bash|sh|dash|ksh|zsh|flight-doctor*) _others=1 ;;
+          esac
+        done
+      fi
+      if [ "$_others" = 0 ]; then
+        # No other doctor exists, so nobody is working under this lock: it is a
+        # leaked handle and would never be released. Retire that file (the lock is
+        # on its inode) and take a fresh one, so the watchdog heals itself.
+        exec 9>&-
+        mv -f "$STATE_DIR/doctor.lock" "$STATE_DIR/doctor.lock.leaked" 2>/dev/null || true
+        exec 9>"$STATE_DIR/doctor.lock"
+        if ! flock -n 9; then
+          say "lock contended while retiring a leaked one -> skipping this run"; exit 0
+        fi
+        logev ERROR lock_leaked "the lock was held by a process that is not a flight-doctor (a leaked handle): retired it, took a fresh lock"
+        alert lock_leaked default "flight: watchdog had locked itself out" "The watchdog's lock was held by a leaked handle, so its runs were being skipped. It retired the lock and is running again."
+      else
+        # Another doctor holds it. Fine for a run or two; a doctor that never
+        # finishes is itself a failure, and a skipped run must not be a silent one.
+        _now="$(date +%s)"; _first="$(cat "$STATE_DIR/lock.skips" 2>/dev/null || echo "$_now")"
+        [ -f "$STATE_DIR/lock.skips" ] || echo "$_now" > "$STATE_DIR/lock.skips" 2>/dev/null || true
+        if [ $(( _now - ${_first:-$_now} )) -ge "${FLIGHT_LOCK_STALE_SECS:-600}" ]; then
+          logev ERROR lock_stale "another flight-doctor has held the lock for $(( _now - _first ))s: runs are being skipped"
+          alert lock_stale high "flight: watchdog is stuck" "Another flight-doctor has held the lock for over $(( (_now - _first) / 60 )) minutes, so runs are skipped. Check it on the host." "$ESCALATION_COOLDOWN_SECS"
+        fi
+        say "another flight-doctor is running -> skipping this run"; exit 0
+      fi
+    fi
+    rm -f "$STATE_DIR/lock.skips" "$STATE_DIR/lock.others" 2>/dev/null || true
+    # Name the owner. If that cannot be written (full disk), leave no stale name behind.
+    echo "$$" > "$STATE_DIR/doctor.lock.pid" 2>/dev/null
+    [ "$(cat "$STATE_DIR/doctor.lock.pid" 2>/dev/null)" = "$$" ] || rm -f "$STATE_DIR/doctor.lock.pid" 2>/dev/null
   else
     # macOS / no flock: atomic mkdir lock with stale-lock reclaim (a crashed run
     # leaves the dir; reclaim it after 5 min so the watchdog never wedges itself).
     _ld="$STATE_DIR/doctor.lock.d"
     if ! mkdir "$_ld" 2>/dev/null; then
       if [ "$(( $(date +%s) - $(_mtime "$_ld") ))" -gt 300 ]; then
-        rmdir "$_ld" 2>/dev/null; mkdir "$_ld" 2>/dev/null || { say "lock contended -> skipping"; exit 0; }
+        rm -f "$_ld/pid" 2>/dev/null; rmdir "$_ld" 2>/dev/null; mkdir "$_ld" 2>/dev/null || { say "lock contended -> skipping"; exit 0; }
       else say "another flight-doctor is running -> skipping this run"; exit 0; fi
     fi
-    trap 'rmdir "$STATE_DIR/doctor.lock.d" 2>/dev/null' EXIT
+    echo "$$" > "$_ld/pid" 2>/dev/null || true
+    _ld_mine=1
   fi
+  # Past the lock == a real pass. Every exit from here on (healthy, healed or held
+  # for a human) stamps it and, when configured, checks in with a dead man's
+  # switch. A SKIPPED run never gets here, so a watchdog that only skips goes
+  # quiet where someone is listening, instead of exiting 0 forever.
+  flight_exit(){
+    local rc=$?
+    # Only its OWNER removes the mkdir lock: a run that was reclaimed as stale and
+    # then wakes up must not take the new run's lock with it.
+    if [ "${_ld_mine:-0}" = 1 ] && [ "$(cat "$STATE_DIR/doctor.lock.d/pid" 2>/dev/null)" = "$$" ]; then
+      rm -f "$STATE_DIR/doctor.lock.d/pid" 2>/dev/null; rmdir "$STATE_DIR/doctor.lock.d" 2>/dev/null
+    fi
+    # A run that died (an unset variable, a failed builtin) is not a completed run.
+    [ "$rc" -eq 0 ] || return 0
+    date +%s > "$STATE_DIR/last_pass" 2>/dev/null || true
+    if [ -n "${FLIGHT_HEARTBEAT_URL:-}" ] && command -v curl >/dev/null 2>&1; then
+      curl -fsS --max-time 10 -o /dev/null "$FLIGHT_HEARTBEAT_URL" 2>/dev/null || true
+    fi
+  }
+  trap flight_exit EXIT
 fi
 
 log_rotate
@@ -562,6 +810,12 @@ if ! tmux has-session -t "$SESSION" 2>/dev/null; then
     exit 0   # handled condition, not a unit failure -- keep the timer's unit clean
   fi
   echo "$rl_now" >> "$rl_file" 2>/dev/null || true
+  if [ "$(tail -n 1 "$rl_file" 2>/dev/null)" != "$rl_now" ]; then
+    logev ERROR state_write "cannot record the relaunch in $rl_file (disk full? not writable?) -> not relaunching"
+    alert state high "flight: watchdog cannot write its state" "The watchdog cannot write its state directory (disk full?), so it will not relaunch the session blind. Check the host."
+    say ">>> cannot record the relaunch (state directory not writable, disk full?) -> not relaunching blind."
+    exit 0
+  fi
   say "flight DOWN -> launching..."
   logev WARN relaunch "tmux session was down; launched via $LAUNCHER"
   if [ -s "$RESUME_FILE" ]; then
@@ -580,42 +834,49 @@ if ! tmux has-session -t "$SESSION" 2>/dev/null; then
   fi
 fi
 
-# 2/3. Settle prompts: accept trust, heal harmless gates. (skip in --status)
+# 2/3. Settle the trust prompt. (skip in --status)
 if [ "$RO" != "--status" ]; then
-  for _ in 1 2 3; do
-    p="$(pane)"
-    if grep -q "trust this folder" <<<"$p"; then
-      logev INFO trust "accepted trust-folder prompt"
-      say "trust prompt -> accepting"; tmux send-keys -t "$SESSION" '1' Enter; sleep 5; continue
-    fi
-    if gate_confirmed "$p"; then
-      # expand collapsed content first so the denylist sees the FULL command, then
-      # re-evaluate against the expanded pane (pane_cmd re-captures live).
-      if grep -qiE "$COLLAPSE_RE" <<<"$p"; then
-        logev INFO gate_expand "collapsed content at gate -> Ctrl+O before deciding"
-        tmux send-keys -t "$SESSION" C-o; sleep 1
+  for _ in 1 2 3 4; do
+    p="$(pane_j)"
+    if trust_prompt "$p"; then
+      say "trust prompt -> answering by its highlighted option"
+      if confirm_option trust "$OPT_TRUST_RE" 'trust this folder'; then
+        logev INFO trust "accepted trust-folder prompt (verified: prompt gone)"; sleep 2; continue
       fi
-      if grep -qiE "$MUTATION_RE" <<<"$(pane_cmd)"; then break; fi
-      logev INFO gate_approve "routine permission gate approved (two-signal confirmed)"
-      say "routine gate (bash/edit/write) -> approving (this time)"; tmux send-keys -t "$SESSION" '1' Enter; sleep 3; continue
+      # Held for a human, like a mutation gate: nothing below may act on a session
+      # that is sitting on this prompt (a restart would only bring it back).
+      say ">>> ACTION NEEDED: the trust-folder prompt could not be answered safely (see the log)."
+      say ">>> Answer it yourself:  tmux attach -t $SESSION"
+      alert trust high "flight: trust prompt needs you" "The trust-folder prompt is waiting and could not be answered safely. Attach to the tmux session and answer it."
+      say "----- pane -----"; pane | tail -18
+      exit 0
     fi
     break
   done
 fi
 
-p="$(pane)"
-
-# 4. Mutation gate waiting -> report, never auto-approve. (wrap-joined match;
-#    gate detected by the hook sentinel OR the pane glyph -> robust to TUI drift)
-if { grep -qE "$GATE_RE" <<<"$p" || gate_pending; } && grep -qiE "$MUTATION_RE" <<<"$(pane_cmd)"; then
+# 4. A permission gate -> report, never answer. Nothing below may act on a session
+#    that is sitting on one: a restart would throw the pending request away.
+p="$(pane_j)"; gate_assess "$p"
+if [ "$G_STATE" = catastrophic ]; then
   logev WARN mutation_hold "catastrophic-looking permission gate held for human"
   alert mutation high "flight: mutation gate needs you" "A catastrophic-looking permission gate is waiting in flight. Approve or deny from claude.ai, or attach to the tmux session."
   say ""
   say ">>> ACTION NEEDED: a permission gate is waiting (looks like an infra MUTATION)."
-  say ">>> Approve from the app, or here: tmux send-keys -t $SESSION '1' Enter"
+  say ">>> Approve or deny from the app, or attach and answer it:  tmux attach -t $SESSION"
   say "----- pane -----"; pane | tail -18
   exit 0
 fi
+if [ "$G_STATE" = waiting ]; then
+  logev WARN gate_hold "a permission gate is waiting for a person"
+  alert gate default "flight: a permission gate needs you" "A permission gate is waiting. Approve or deny from claude.ai, or attach to the tmux session."
+  say ""
+  say ">>> ACTION NEEDED: a permission gate is waiting (the watchdog answers none)."
+  say ">>> Approve or deny from the app, or attach and answer it:  tmux attach -t $SESSION"
+  say "----- pane -----"; pane | tail -18
+  exit 0
+fi
+p="$(pane)"
 
 # 4b. Login / auth / billing failure -> a restart cannot fix an expired
 #     credential, and kill+resume would hit the same wall (or clobber the
@@ -669,7 +930,11 @@ if [ "$crashes" -ge 2 ] && claude_young_or_absent; then
 fi
 
 # 5. Wedged TUI: "Waiting..." (no spinner clock) + no child + flat CPU + frozen frame.
-if grep -q "Waiting" <<<"$p" && [ -z "$(spinner_elapsed)" ] && [ -n "$(flightpid)" ]; then
+# The wedge shows as a STATUS line that is just "Waiting" near the bottom of the
+# screen. A sentence that contains or starts with the word ("Waiting for CI; I
+# will check back") is ordinary text, and restarting a healthy idle session over
+# it repeats: the text comes back. Another wording: FLIGHT_WAITING_RE.
+if tail -n 10 <<<"$p" | grep -qE "$WAITING_RE" && [ -z "$(spinner_elapsed)" ] && [ -n "$(flightpid)" ]; then
   P="$(flightpid)"; kids="$(kids_of "$P")"
   # integer-truncate %cpu (locale may use a comma decimal) for a portable compare
   c1="$(ps -o %cpu= -p "$P" 2>/dev/null | tr -d ' ')"; c1="${c1%%[.,]*}"; c1="${c1:-0}"
@@ -735,7 +1000,12 @@ fi
 maybe_repin
 p="$(pane)"
 url="$(grep -oE 'https://claude.ai/code/session_[A-Za-z0-9]+' <<<"$p" | tail -1)"
-if [ "$HEALED" = 1 ]; then rc="re-established"
+if [ "$HEALED" = 1 ] && [ "$(rc_conns "$(flightpid)")" -gt 0 ]; then rc="re-established"
+elif [ "$HEALED" = 1 ]; then
+  # Restarted, but no connection yet. Claude Code may not reconnect Remote Control
+  # after a resume; say what is seen, and let the next run look again.
+  rc="restarted, NOT connected yet (next run rechecks)"
+  logev WARN rc_pending "session restarted but Remote Control shows no connection yet"
 elif [ "$(rc_conns "$(flightpid)")" -gt 0 ]; then rc="active"
 elif anthropic_up; then rc="DOWN (idle drop -- rerun to heal)"
 else rc="DOWN (Anthropic unreachable -- outage)"; fi

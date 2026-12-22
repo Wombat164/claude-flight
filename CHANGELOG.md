@@ -7,6 +7,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The watchdog answered a prompt wrongly and then locked itself out, and said
+nothing about either. Both are fixed, and both now have a test that can fail.
+
+### Fixed
+
+- Menus are answered by the highlighted option, never by position. `1` + Enter
+  confirmed "No, exit" on a trust prompt drawn as an arrow list, and logged
+  "accepted". The watchdog now reads the menu, moves to the wanted option,
+  checks each move, presses Enter once, and logs success only after the prompt
+  is gone. A menu it cannot read gets no key. See
+  `wiki/content/explanation/menu-model.md`.
+- Text that merely looks like a highlighted menu (printed by a command, above
+  the real menu) can no longer take the place of the menu. Found by the fuzzer.
+- The tmux server started by a relaunch inherited the single-instance lock and
+  held it for as long as the session lived, so every later run skipped itself
+  and exited 0. The launch closes the handle; a lock held while no other
+  watchdog exists is retired (`lock_leaked`); a lock another watchdog holds for
+  ten minutes is an error and an alert (`lock_stale`).
+- A trust prompt that cannot be answered is held for a person. Before, the run
+  went on and could restart the session sitting on it.
+- Denylist: `git -C dir push`, `kubectl delete` of anything but a named pod,
+  `terraform apply -destroy`, `rm -r` of any top-level path or data mount, and
+  `find / -delete` were not on it. It reads a request row by row and with its
+  rows joined, so a command wrapped over two rows is seen.
+- Words on screen are no longer a prompt. Reading this project's own source in
+  the session (the trust phrase, a gate-looking line, a denylisted command)
+  stopped every run at a false hold with a false alert.
+- The word "Waiting" in ordinary text restarted a healthy session. Only a
+  status line that is just that word counts (`FLIGHT_WAITING_RE` for another
+  wording).
+- The lock names its owner, so a live watchdog keeps it under any name and a
+  full disk cannot hand it to a second one.
+- A full disk blinded the restart and relaunch breakers and the alert cooldown
+  (a restart storm, an alert per run). A restart that cannot be recorded is not
+  done; an alert whose cooldown cannot be recorded is not sent.
+- "remote-control: re-established" was reported after a restart without
+  looking. It now says so only with a connection (`rc_pending` otherwise).
+- bash 3.2 (macOS) aborted on an empty array at the first alert, and the
+  aborted run counted as completed.
+- The lock for systems without `flock` is removed only by its owner.
+- A CRLF checkout broke every script; `.gitattributes` pins LF.
+
+### Added
+
+- `bin/flight-doctor.fuzz.test.sh`: the menu rules against a simulated menu that
+  misbehaves; prints its seed.
+- A real-lock, real-tmux check that a launched server does not hold the lock.
+- `last_pass` stamp and `FLIGHT_HEARTBEAT_URL` (a dead man's switch check-in) at
+  the end of every run that got past the lock; `--selftest` fails on a stale stamp.
+- `FLIGHT_WORKDIR` for the launcher. Claude Code never remembers trust for the
+  home directory; `--selftest` warns when the session runs there.
+
+### Changed
+
+- **Breaking: the watchdog no longer answers permission gates.** It sends them
+  no key; a waiting gate is held, logged (`gate_hold`) and alerted, and one that
+  matches the denylist is alerted with high priority (`mutation_hold`). Claude
+  Code's auto mode and permission rules decide from the command itself; a tool
+  that reads a screen cannot, and two independent reviews got requests approved
+  that the screen did not fully show. **Before you upgrade**, set up those
+  permission rules: a session that relied on the watchdog's approval will stop
+  at its first gate.
+- The project is now described as what is left for it to do: keep a headless
+  Remote Control session reachable and tell you when it is not.
+- The denylist (`FLIGHT_MUTATION_EXTRA`, `FLIGHT_DENYLIST_FILE`) now only decides
+  how urgent the alert is. The hold message no longer suggests `send-keys`.
+
 ## [0.2.0] - 2026-07-28
 
 Cold start now survives. The watchdog could keep an existing session alive but

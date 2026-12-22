@@ -48,6 +48,27 @@ for _ in $(seq 1 200); do tmux capture-pane -t "$SESSION" -p 2>/dev/null | grep 
 tmux capture-pane -t "$SESSION" -p 2>/dev/null | grep -q "$PING" \
   && ok "send-keys reaches the live pane" || no "send-keys did not land (target form rejected?)"
 
+# The single-instance lock must not leak into the tmux SERVER a launch starts:
+# the server outlives the run, and with the lock handle open in it every later
+# run skips itself as "another flight-doctor is running". Real flock, real tmux,
+# a fresh server per probe (own TMUX_TMPDIR); the control proves the probe can
+# see a leak at all.
+if command -v flock >/dev/null 2>&1; then
+  LT="$(mktemp -d)"
+  ( export TMUX_TMPDIR="$LT/a"; mkdir -p "$TMUX_TMPDIR"; exec 9>"$LT/a.lock"; flock -n 9
+    tmux new-session -d -s leak-control "sleep 60" )
+  flock -n "$LT/a.lock" true 2>/dev/null && no "control: a server started with the handle open should hold the lock (probe is blind)" \
+                                         || ok "control: a server started with the lock handle open keeps the lock"
+  ( export TMUX_TMPDIR="$LT/b"; mkdir -p "$TMUX_TMPDIR"; exec 9>"$LT/b.lock"; flock -n 9
+    SESSION="leak-probe" LAUNCHER="sleep 60" FLIGHT_LAUNCH_SCOPE=0 launch_detached )
+  flock -n "$LT/b.lock" true 2>/dev/null && ok "launch_detached: the launched server does NOT hold the lock" \
+                                         || no "launch_detached leaks the lock handle into the tmux server"
+  TMUX_TMPDIR="$LT/b" tmux has-session -t leak-probe 2>/dev/null && ok "launch_detached: the session is up" || no "launch_detached: no session"
+  TMUX_TMPDIR="$LT/a" tmux kill-server 2>/dev/null; TMUX_TMPDIR="$LT/b" tmux kill-server 2>/dev/null; rm -rf "$LT"
+else
+  echo "  skip lock-leak probe (no flock here)"
+fi
+
 echo "==================================================="
 echo "LIVE: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

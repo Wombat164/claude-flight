@@ -34,10 +34,10 @@ though the process is healthy. No supervisor has a reason to look at that.
 an outage produces a hold, not a thrash. A circuit breaker stops a flapping
 channel from becoming a restart loop.
 
-**It answers a semantic UI prompt.** A permission gate is a question in a TUI.
-Approving the routine ones is what makes unattended operation possible at all;
-holding the catastrophic ones is what makes it survivable. No process supervisor
-models "should this command be allowed".
+**It knows a session that waits from one that works.** A permission gate is a
+question in a TUI: the process is healthy, and nothing will happen until a person
+answers. The watchdog says so, urgently when the request looks destructive, and
+does not restart behind it.
 
 ## Where the boundary sits
 
@@ -49,7 +49,7 @@ models "should this command be allowed".
 | the session exists at all | flight-doctor (relaunch) |
 | the channel is alive | flight-doctor (socket truth) |
 | the UI is not stuck | flight-doctor (wedge, stall) |
-| this command is safe to approve | flight-doctor (denylist) -- and see [Safety model](safety-model) |
+| this command is safe to approve | Claude Code (permission rules, auto mode); see [Safety model](safety-model) |
 | a human is needed | flight-doctor (holds and alerts) |
 
 The one thing to take away if you build your own: **the useful question is not
