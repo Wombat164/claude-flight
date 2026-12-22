@@ -18,7 +18,8 @@ req=(README.md LICENSE SECURITY.md .gitignore
      flight-doctor.conf.example flight-denylist.example
      systemd/flight-doctor.service systemd/flight-doctor.timer
      assets/logo.svg .github/workflows/ci.yml
-     ci/hooks/pre-push CONTRIBUTING.md)
+     ci/hooks/pre-push CONTRIBUTING.md
+     tools/bom.py tools/crypto_check.py docs/releasing.md)
 for f in "${req[@]}"; do [ -f "$f" ] || fail "missing required file: $f"; done
 
 for f in bin/*.sh hooks/*.sh ci/*.sh; do
@@ -36,6 +37,13 @@ grep -q 'assets/logo.svg' README.md || fail "README does not reference the logo"
 
 # example files must stay placeholders, never carry real values
 grep -qiE 'ntfy\.sh/(CHANGE|<)' flight-doctor.conf.example || fail "conf.example: ntfy topic is not a CHANGE-ME placeholder"
+
+# crypto + runtime-AI inventories must cover the code (tools/bom.py)
+if command -v python3 >/dev/null 2>&1; then
+  python3 tools/bom.py check || fail "bom check (crypto / AI inventory incomplete)"
+else
+  echo "note: python3 not found, skipping bom check"
+fi
 
 [ "$rc" -eq 0 ] && echo "scaffolding: complete"
 exit "$rc"

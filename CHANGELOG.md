@@ -58,6 +58,12 @@ nothing about either. Both are fixed, and both now have a test that can fail.
   the end of every run that got past the lock; `--selftest` fails on a stale stamp.
 - `FLIGHT_WORKDIR` for the launcher. Claude Code never remembers trust for the
   home directory; `--selftest` warns when the session runs there.
+- Releases now carry three bills of materials, CycloneDX 1.6 JSON: an SBOM, a
+  CBOM (cryptography) and an AIBOM (runtime AI), listed in the release
+  checksums. `tools/bom.py check` keeps the inventories complete in CI and in
+  `ci/check-scaffolding.sh`; the release steps are in `docs/releasing.md`
+  (the project ships no cryptography and calls no AI service itself, so the
+  CBOM and AIBOM say so).
 
 ### Changed
 
@@ -73,6 +79,11 @@ nothing about either. Both are fixed, and both now have a test that can fail.
   Remote Control session reachable and tell you when it is not.
 - The denylist (`FLIGHT_MUTATION_EXTRA`, `FLIGHT_DENYLIST_FILE`) now only decides
   how urgent the alert is. The hold message no longer suggests `send-keys`.
+- CI: a newer push to a pull request cancels the older run, every job has a
+  timeout, actions are pinned by commit hash and checkouts keep no
+  credentials. Branch pushes run CI on `main`, `dev` and tags only (pull
+  requests run on their own), and a merge group runs it too. Job names are
+  unchanged.
 
 ## [0.2.0] - 2026-07-28
 
