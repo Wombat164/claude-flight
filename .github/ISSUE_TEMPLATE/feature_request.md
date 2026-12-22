@@ -14,4 +14,4 @@ labels: enhancement
 **Alternatives considered**
 
 
-**Safety note** (does this change what gets auto-approved vs held? see SECURITY.md)
+**Safety note** (does this change when a key is sent, or what is held? see SECURITY.md)

@@ -46,7 +46,7 @@ done
 # Run the watchdog against the throwaway session -> it must SEE + ACCEPT the trust
 # prompt (early in the if-ladder), not blow past it. FLIGHT_CONF=/dev/null keeps
 # the real config (ntfy topic, real session name) out of it.
-FLIGHT_CONF=/dev/null FLIGHT_SESSION="$TS" FLIGHT_RC_LABEL="$RC" FLIGHT_NTFY_URL="" \
+FLIGHT_CONF=/dev/null FLIGHT_SESSION="$TS" FLIGHT_RC_LABEL="$RC" FLIGHT_NTFY_URL="" FLIGHT_STATE_DIR="$WD/.state" \
   bash "$HERE/flight-doctor.sh" >/dev/null 2>&1 || true
 
 # after accept, claude proceeds and the trust prompt is gone
@@ -56,6 +56,17 @@ for _ in $(seq 1 300); do
 done
 [ -n "$cleared" ] && ok "watchdog accepted the real trust prompt (cleared)" \
                   || no "watchdog did NOT clear the real trust prompt"
+
+# "The prompt is gone" is also true when the session EXITED because the wrong
+# option was confirmed (that happened: a blind Enter on "No, exit"). So also
+# require that claude is still there and that the watchdog saw it accepted.
+alive=""
+for p in $(pgrep -f "claude --remote-control $RC" 2>/dev/null); do alive="$p"; done
+[ -n "$alive" ] && ok "claude is still running after the answer (it was not told to exit)" \
+                || no "claude is GONE after the answer: the wrong option was confirmed"
+grep -q ' trust .*verified' "$WD/.state/flight-doctor.log" 2>/dev/null \
+  && ok "the watchdog logged the prompt as accepted and seen gone" \
+  || no "no verified 'trust' line in the log: $(grep -E 'trust_(unread|drift|stuck)' "$WD/.state/flight-doctor.log" 2>/dev/null | tail -1)"
 
 echo "==================================================="
 echo "LIVE-CLAUDE: $pass passed, $fail failed"

@@ -9,7 +9,6 @@
 #
 # Launch it under tmux, e.g.:
 #   tmux new-session -d -s flight ~/.local/bin/flight-claude.sh
-cd "$HOME" || exit 1
 # Inference-only OAuth/API tokens silently CANNOT establish a Remote Control
 # session -- their presence makes `claude --remote-control` fail in a way that
 # looks exactly like a dropped channel, burning restart cycles forever. Clear
@@ -26,6 +25,13 @@ for _c in "${FLIGHT_CONF:-}" "$HOME/.config/flight-doctor.conf" "/etc/flight-doc
   [ -n "$_c" ] && [ -r "$_c" ] && { . "$_c"; break; }
 done
 SESSION="${FLIGHT_SESSION:-${RC_NAME:-flight}}"
+# Where the session runs. Default: the home directory, as before (a pinned
+# conversation resumes only from the folder it was started in). Claude Code never
+# REMEMBERS trust for the home directory: it asks "trust this folder?" at every
+# launch there. A dedicated folder (FLIGHT_WORKDIR=~/flight, trusted once) ends
+# that; see the wiki how-to "Stop the trust prompt coming back".
+FLIGHT_WORKDIR="${FLIGHT_WORKDIR:-$HOME}"
+cd "$FLIGHT_WORKDIR" || { echo "[flight-claude] cannot enter FLIGHT_WORKDIR=$FLIGHT_WORKDIR"; exit 1; }
 FLIGHT_HOST="${FLIGHT_HOST:-$(hostname -s 2>/dev/null || hostname)}"
 # The `claude --remote-control` name shown in the Claude Code web/desktop session
 # list (host/user-aware). MUST match flight-doctor's RC_LABEL. Override the whole

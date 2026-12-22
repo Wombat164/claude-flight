@@ -23,6 +23,19 @@ journalctl --user -u flight-doctor.service -n 30 --no-pager
 
 The cgroup trap. See [Run it under systemd](run-under-systemd).
 
+## Every run says "another flight-doctor is running"
+
+Once in a while is two runs overlapping. Every run is a watchdog locked out: see
+[Watch the watchdog](watch-the-watchdog). From 0.3.0 a leaked lock is retired by
+the next run (`lock_leaked` in the log).
+
+## "trust prompt needs you"
+
+The trust prompt is on screen and could not be read by the rules in
+[How it answers a menu](../explanation/menu-model), so no key was sent. The log
+line (`trust_unread`, `trust_drift` or `trust_stuck`) says why. Attach and answer
+it, then see [Stop the trust prompt coming back](stop-the-trust-prompt).
+
 ## It never starts at all after a reboot
 
 `loginctl enable-linger "$USER"` was never run, so the user manager does not
@@ -69,10 +82,12 @@ v0.2.0 it corroborates against process age: a real loop means the inner process
 is gone or freshly started. Tune with `FLIGHT_CRASHLOOP_YOUNG_SECS` (default
 90s). If your host's `ps` has no `etimes`, the check fails open.
 
-## A gate is stuck and it will not approve it
+## A permission gate is waiting and nothing answers it
 
-By design, if the command matches the catastrophic denylist. Look for
-`mutation_hold` in the log, read the pending command, and decide yourself:
+By design: since 0.3.0 the watchdog answers no permission gate. Look for
+`gate_hold` or `mutation_hold` in the log, read the pending command, and decide
+yourself, in the app or here. If the same harmless request keeps stopping the
+session, allow it in Claude Code's permission rules.
 
 ```bash
 tmux attach -t flight

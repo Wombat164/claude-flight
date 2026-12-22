@@ -65,6 +65,7 @@ jobs:
         with: { persist-credentials: false }
       - run: bin/flight-doctor.test.sh
       - run: bin/flight-doctor.integration.test.sh
+      - run: bin/flight-doctor.fuzz.test.sh
 
   # LIVE smoke test against REAL tmux (fake pane, no claude) -- catches
   # tmux-target-semantics bugs the mocked suites miss (e.g. the "=NAME" pane bug).

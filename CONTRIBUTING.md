@@ -38,6 +38,7 @@ python3 tools/bom.py check  # crypto + runtime-AI inventories complete (also run
 bin/flight-doctor.test.sh              # unit (mocked)
 bin/flight-doctor.integration.test.sh  # if-ladder vs stub tmux/pgrep/ss/curl/claude
 bin/flight-doctor.live.test.sh         # LIVE vs REAL tmux (fake pane) -- needs tmux
+bin/flight-doctor.fuzz.test.sh         # the menu rules vs a misbehaving simulated menu
 FLIGHT_LIVE_CLAUDE=1 \
   bin/flight-doctor.live-claude.test.sh  # opt-in: REAL handicapped claude (local only)
 ```

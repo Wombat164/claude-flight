@@ -75,6 +75,10 @@ for s in "writing /login handler in auth.py" \
   if grep -qiE "$AUTH_RE" <<<"$s"; then no "false-positive: $s"; else ok "ignores: $s"; fi
 done
 
+echo "== deny_hit: one command read across rows =="
+if deny_hit "$(printf '%s\n' ' cd /srv/app && sudo rm -rf' ' /etc && ls')"; then ok "holds a command wrapped at a word (two rows)"; else no "misses a command wrapped at a word"; fi
+if deny_hit "$(printf '%s\n' '   sudo rm -rf /et' '   c')"; then ok "holds a token cut in two rows"; else no "misses a token cut in two rows"; fi
+if deny_hit "$(printf '%s\n' ' ls -la /tmp' ' echo done')"; then no "over-holds two harmless rows"; else ok "two harmless rows pass"; fi
 echo "== MUTATION_RE (catastrophic hold-list, expanded) =="
 for s in "sudo rm -rf /etc/foo" "kubectl delete namespace prod" "tofu destroy" \
          "git push origin main" "sudo reboot" "k3s-uninstall.sh" \
@@ -90,7 +94,11 @@ for s in "sudo rm -rf /etc/foo" "kubectl delete namespace prod" "tofu destroy" \
          "rm -rf ~" "rm -rf $HOME" "rm -rf ~/" \
          'rm -rf $HOME' 'rm -rf ${HOME}' \
          "git checkout -- ." "git restore ." "git stash drop" \
-         "git stash clear" "git commit --amend -m x"; do
+         "git stash clear" "git commit --amend -m x" \
+         "git -C /srv/app push --force origin main" "git -C . reset --hard" "git --no-pager push" \
+         "kubectl delete deploy,sts,svc --all -n prod" "kubectl delete -f k8s/" "kubectl -n prod delete pod --all" \
+         "terraform apply -destroy -auto-approve" "rm -rf /home" "rm -rf /mnt/backup" "sudo rm -rf /e*" \
+         "rm -rf /srv/app/" "find / -xdev -delete"; do
   if grep -qiE "$MUTATION_RE" <<<"$s"; then ok "holds: $s"; else no "should hold: $s"; fi
 done
 # quoted target must be caught after quote-stripping (as the live code does via pane_cmd)
@@ -102,7 +110,9 @@ for s in "rm -rf /home/user/.cache/x" "sudo rm -rf /tmp/junk" \
          "git reset HEAD file.txt" "aws s3 ls" "apt install vim" \
          "curl https://example.com -o file" "podman image prune -f" \
          "git checkout main" "git restore --staged foo.txt" "git stash" \
-         "git commit -m msg" "rm -rf ~/Downloads/tmp"; do
+         "git commit -m msg" "rm -rf ~/Downloads/tmp" \
+         "git -C /srv/app status" "git -C . log --oneline" "kubectl -n prod delete pod web-0" \
+         "terraform plan" "rm -rf /tmp/a/b/cache" "find /tmp/x -name '*.o' -delete" "rm -rf ./build"; do
   if grep -qiE "$MUTATION_RE" <<<"$s"; then no "over-holds: $s"; else ok "auto-ok: $s"; fi
 done
 
@@ -240,7 +250,7 @@ PANE_FIXTURE="Thinking... (3s . 500 tokens)";               is "500 tokens -> 50
 PANE_FIXTURE="no spinner here";                             is "no tokens -> 0"          "$(spinner_tokens)" "0"
 unset -f pane; rm -f "$HOOK_DIR/gate.pending"
 
-echo "== gate_confirmed (two-signal auto-approve) =="
+echo "== gate_confirmed (two-signal gate detection) =="
 rm -f "$HOOK_DIR/gate.pending"
 yes gate_confirmed " Do you want to proceed?
  ❯ 1. Yes
