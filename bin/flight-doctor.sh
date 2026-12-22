@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # flight-doctor -- one-shot "fix my flight session". Run with NO args.
-# Does, in order: ensure alive -> accept trust prompt -> heal harmless gates ->
-# report a waiting MUTATION gate -> recover a WEDGED "Waiting..." tool call
+# Does, in order: ensure alive -> accept trust prompt -> report a waiting
+# permission gate (it never answers one) -> recover a WEDGED "Waiting..." tool call
 # (kill+resume) -> bust a STALLED spinner (Escape, then kill+resume if needed)
 # -> detect a silently-DROPPED Remote Control channel (process alive but the
 # websocket died on idle) via the socket table and kill+resume it
@@ -32,13 +32,11 @@
 #                                            tmux server survives this service run
 #                                            (auto = only when run by systemd)
 #   FLIGHT_RESUME_FILE                       resume-pin path (shared with the launcher)
-#   FLIGHT_APPROVE  (off|pane, default off)  who answers a routine permission gate
 #   FLIGHT_WORKDIR                           folder the session runs in (launcher)
 #   FLIGHT_HEARTBEAT_URL                     dead man's switch: a GET per completed run
 #   FLIGHT_LOCK_STALE_SECS / FLIGHT_PASS_STALE_SECS (600 / 600)  watchdog-stuck limits
 #   FLIGHT_MENU_MAX_MOVES / FLIGHT_MENU_TAIL_LINES (4 / 2)       menu reading limits
-#   FLIGHT_RULE_RE / FLIGHT_WAITING_RE       the rule line that opens a dialog; the
-#                                            wedged status line
+#   FLIGHT_WAITING_RE                        the wedged status line
 set -uo pipefail
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 # The native installer puts `claude` in ~/.local/bin, which the systemd --user
@@ -86,11 +84,6 @@ FLAP_WINDOW="${FLIGHT_FLAP_WINDOW:-1800}" # ...before the circuit breaker trips
 # breaker holds, every subsequent run hits it, and a 30-min cooldown would still
 # drip ~48 alerts/day for days (lived experience). Default 6h.
 ESCALATION_COOLDOWN_SECS="${FLIGHT_ESCALATION_COOLDOWN_SECS:-21600}"
-# Who answers a routine permission gate: off (default) = nobody but you; pane =
-# the watchdog, by reading the screen (rules M1-M7 below). Off by default since
-# 0.3.0: Claude Code's own auto mode and permission rules decide from the command
-# itself, which a screen reader cannot do. Anything but "pane" means off.
-APPROVE="${FLIGHT_APPROVE:-off}"
 # Crash-loop corroboration: how young the inner claude must be for a pane full of
 # wrapper exit banners to count as a live loop rather than text on screen.
 CRASHLOOP_YOUNG_SECS="${FLIGHT_CRASHLOOP_YOUNG_SECS:-90}"
@@ -112,15 +105,12 @@ if [ -z "${IS_MAC:-}" ]; then
 fi
 # file mtime as epoch seconds: GNU `stat -c %Y`, BSD (macOS) `stat -f %m` fallback.
 _mtime(){ stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
-# CATASTROPHIC-ONLY hold-list (user policy: routine yes, catastrophic no).
-# Everything NOT matching here is auto-approved (builds, render, podman run,
-# sudo rm of /tmp, kubectl get/delete pod, file writes, etc). Only the
-# irreversible/system-or-cluster-destroying ops below are held for a human.
-# Built in classes so it stays readable; matched against a WRAP-JOINED pane
-# (pane_j) so a long command cannot evade a token by splitting across rows.
-# General rm -rf under /home/* is still auto-approved EXCEPT the load-bearing
-# dirs below (repos / .ssh / .claude / .config / .local). Writes to any
-# protected paths are additionally subject to whatever write-guard hooks you add.
+# CATASTROPHIC list: which waiting permission gate is worth an URGENT alert. The
+# watchdog answers no gate at all; this only separates "a gate is waiting" from "a
+# gate that would destroy something is waiting". Only irreversible, system- or
+# cluster-destroying operations belong here. Built in classes so it stays readable;
+# matched against a WRAP-JOINED pane (pane_j) so a long command cannot evade a
+# token by splitting across rows. It is a list, so it is never complete.
 # Regex-escape the running user's $HOME so the load-bearing-home rule works
 # wherever home actually lives (Linux /home, macOS /Users, or a non-standard
 # path), not just /home. Generic /home/<any> and /Users/<any> are kept as
@@ -169,17 +159,11 @@ SPIN_RE='…[[:space:]]*\(([0-9]+m[[:space:]]*)?[0-9]+s'
 # "make this edit?", etc) shows the highlighted "1. Yes" menu cursor. Match that
 # rather than the per-tool question text, so all gate types are handled.
 GATE_RE='(❯|>)[[:space:]]*1\.[[:space:]]+Yes'
-# Two-signal corroboration for AUTO-APPROVE (claude-yolo lesson): a real,
-# approve-able gate has the cursor AND a "2. No" option or a permission/tool
-# keyword. Requiring a second signal stops a stray "1. Yes" in tool output or a
-# document from triggering a false approval. (The catastrophic HOLD path stays
-# broad -- it fires on the gate sentinel OR GATE_RE, since holding is always safe.)
+# A second signal: a real gate has the cursor AND a "2. No" option or a
+# permission/tool keyword, so a stray "1. Yes" in tool output or a document is not
+# reported as a waiting gate.
 GATE_NO_RE='(❯|>|[[:space:]])[[:space:]]*2\.[[:space:]]+No'
 GATE_KW_RE='want to proceed|wants to (run|execute|create|edit|make)|permission|allow once|Do you want|make this edit'
-# Claude Code collapses long content behind "(ctrl+o to expand)". NEVER auto-approve
-# while a gate's content is collapsed -- the denylist would be blind to a command
-# hidden in the collapsed region. Expand (Ctrl+O) and re-read before deciding.
-COLLAPSE_RE='ctrl\+o to expand'
 WAITING_RE='^[[:space:]]*[^[:alnum:][:space:]]?[[:space:]]*Waiting(…|\.\.\.)?[[:space:]]*$'; [ -n "${FLIGHT_WAITING_RE:-}" ] && WAITING_RE="$FLIGHT_WAITING_RE"
 # Login / auth / billing failures that a RESTART CANNOT FIX -- hold for a human
 # instead of kill+resume thrash. Kept tight to Claude Code's own UI strings so a
@@ -202,8 +186,8 @@ pane_cmd(){ pane_j | tr -d "\"'"; }
 # it wrapped itself (-J); a TUI that wraps its own text writes real line breaks, so
 # a command can sit on two rows ("... rm -rf" / "/etc ...") and no single row
 # matches. So match three readings: row by row, rows joined by a space (wrapped at
-# a word), and each pair of rows glued together (a token cut in two). More holds,
-# never fewer.
+# a word), and each pair of rows glued together (a token cut in two). More urgent
+# alerts, never fewer.
 deny_hit(){ # deny_hit TEXT
   local t j line i n=0
   local -a R=()
@@ -299,9 +283,8 @@ apifail_kind(){
 # sentinel (deterministic) OR the pane GATE_RE glyph (fallback). Sentinel-first
 # makes gate detection robust to a TUI restyle of the menu cursor.
 gate_pending(){ sentinel_fresh gate.pending "${FLIGHT_GATE_TTL:-120}"; }
-# A CONFIRMED, approve-able gate: the cursor AND a second signal (a No option or a
-# permission/tool keyword), OR the deterministic hook sentinel. Used for the
-# auto-APPROVE decision so a bare "1. Yes" in content can't trigger one.
+# A CONFIRMED gate: the cursor AND a second signal (a No option or a permission/tool
+# keyword), OR the deterministic hook sentinel. A bare "1. Yes" in content is none.
 gate_confirmed(){ # gate_confirmed "$pane"
   gate_pending && return 0
   grep -qE "$GATE_RE" <<<"$1" && { grep -qE "$GATE_NO_RE" <<<"$1" || grep -qiE "$GATE_KW_RE" <<<"$1"; }
@@ -312,8 +295,8 @@ gate_confirmed(){ # gate_confirmed "$pane"
 # list opening on "No, exit", and a blind `1` + Enter then told the session to
 # exit while the log said "accepted". The rules (docs: explanation/menu-model.md;
 # bin/flight-doctor.fuzz.test.sh holds them against a simulated menu):
-#   M1  one capture decides: the highlight, the wanted option and the denylist
-#       are all read from the SAME capture, the last one before a key.
+#   M1  one capture decides: the highlight and the wanted option are read from the
+#       SAME capture, the last one before a key.
 #   M2  the menu is the unbroken block of lines around the wanted option. It must
 #       be at least two lines, hold exactly one highlighted line and the wanted
 #       option exactly once;
@@ -323,9 +306,6 @@ gate_confirmed(){ # gate_confirmed "$pane"
 #   M4  every move is checked: the highlight must come exactly one line closer.
 #       A key that did something else ends the attempt, without an Enter.
 #   M5  Enter is sent only while the highlight is on the wanted option.
-#   M7  a permission gate is confirmed only when its whole request is on screen:
-#       the rule line that opens the dialog is visible above the menu, nothing in
-#       it is folded away, and the denylist clears it read as one command.
 #   M6  success is logged by the caller only after this returns 0; for a prompt
 #       that must disappear (STILL_RE) that means it was seen gone.
 # Option lines are anchored at the line start (after an optional box edge and the
@@ -338,14 +318,12 @@ OPT_YES_RE="${MENU_PFX}((❯|>)[[:space:]]+)?1\\.[[:space:]]+Yes"
 MENU_MAX_MOVES="${FLIGHT_MENU_MAX_MOVES:-4}"
 MENU_TAIL_LINES="${FLIGHT_MENU_TAIL_LINES:-2}"
 OPTLIKE_RE="${MENU_PFX}[0-9]+\.[[:space:]]"
-# The rule line that opens a dialog (a run of line-drawing characters).
-RULE_RE='^[[:space:]]*[─━═╭┌╌-]{8,}'; [ -n "${FLIGHT_RULE_RE:-}" ] && RULE_RE="$FLIGHT_RULE_RE"
 # menu_read CAPTURE WANT_RE -> 0 and M_HL / M_WL (line numbers) when the menu is
 # readable per M2; 1 and M_WHY otherwise.
 menu_read(){
   local want="$2" line i=0 n b0 b1 hc=0 wc=0 tail_n=0
   local -a L=()
-  M_HL=""; M_WL=""; M_WHY=""; M_CLASS=absent; M_TOP=""; M_FRAME=""
+  M_HL=""; M_WL=""; M_WHY=""; M_CLASS=absent
   while IFS= read -r line || [ -n "$line" ]; do i=$((i+1)); L[i]="$line"; done <<<"$1"
   n=$i
   for ((i=n; i>=1; i--)); do [[ ${L[i]} =~ $want ]] && { M_WL=$i; break; }; done
@@ -370,10 +348,6 @@ menu_read(){
   # From here on a menu IS there, as the last thing on screen; what remains can
   # only make it unclear. (absent = no such prompt here; unclear = a person looks.)
   M_CLASS=unclear
-  # The request the menu asks about: from the rule line that opens the dialog down
-  # to the menu. No rule line above the menu = its top is not on screen.
-  for ((i=b0; i>=1; i--)); do [[ ${L[i]} =~ $RULE_RE ]] && { M_TOP=$i; break; }; done
-  for ((i=${M_TOP:-1}; i<=b1; i++)); do M_FRAME+="${L[i]}"$'\n'; done
   [ "$wc" -eq 1 ] || { M_WHY="the wanted option appears $wc times in the menu"; return 1; }
   [ "$hc" -eq 1 ] || { M_WHY="$hc highlighted lines in the menu (need exactly 1)"; return 1; }
   i=$(( M_WL - M_HL )); [ "$i" -lt 0 ] && i=$(( -i ))
@@ -384,48 +358,32 @@ menu_read(){
 # The trust prompt is on screen (readable or not). Words alone do not count: the
 # phrase appears whenever someone reads this script or its docs in the session.
 trust_prompt(){ menu_read "$1" "$OPT_TRUST_RE" || [ "$M_CLASS" = unclear ]; }
-# What kind of permission gate is on screen, from ONE capture. Sets G_STATE:
+# Is a permission gate waiting, from ONE capture? The watchdog sends it NO key,
+# ever: Claude Code decides permissions from the command itself, which a screen
+# reader cannot do. Sets G_STATE:
 #   none          no gate menu here
-#   routine       readable, whole, and clear of the denylist -> may be confirmed
-#   catastrophic  the request matches the denylist -> held, alerted
-#   partial       the top of the request is not on screen: the watchdog cannot see
-#                 what it would approve -> held
-#   collapsed     part of the request is folded away -> expand once, else held
-#   unclear       a gate, but its menu cannot be read by the rules -> held
+#   waiting       a gate is waiting for a person -> held, alerted
+#   catastrophic  the same, and the screen shows a command on the denylist ->
+#                 held, alerted with high priority
 gate_assess(){
-  G_STATE=none; G_WHY=""
-  if ! menu_read "$1" "$OPT_YES_RE"; then
-    [ "$M_CLASS" = unclear ] && gate_confirmed "$1" && { G_STATE=unclear; G_WHY="$M_WHY"; }
-    return 0
-  fi
+  G_STATE=none
+  menu_read "$1" "$OPT_YES_RE" || [ "$M_CLASS" = unclear ] || return 0
   gate_confirmed "$1" || return 0
-  # The denylist reads the whole screen, not only the rows under the nearest
-  # rule-like line: a line of dashes INSIDE the request (a heredoc, a YAML
-  # separator) would otherwise hide the command above it.
-  if deny_hit "$1"; then G_STATE=catastrophic; G_WHY="the screen shows a command on the denylist"; return 0; fi
-  if [ -z "$M_TOP" ]; then G_STATE=partial; G_WHY="the top of the request is not on screen"; return 0; fi
-  if grep -qiE "$COLLAPSE_RE" <<<"$M_FRAME"; then G_STATE=collapsed; G_WHY="part of the request is folded away"; return 0; fi
-  G_STATE=routine
+  G_STATE=waiting
+  # The denylist reads the whole screen: more urgent alerts, never fewer.
+  if deny_hit "$1"; then G_STATE=catastrophic; fi
+  return 0
 }
-#   confirm_option NAME WANT_RE [STILL_RE] [deny]
+#   confirm_option NAME WANT_RE [STILL_RE]
 #     STILL_RE  the prompt must be gone afterwards, or it is not a success
-#     deny      the deciding capture must also clear the denylist (permission gates)
 #   returns 0 = confirmed; 1 = nothing confirmed (reason logged as NAME_unread,
-#   NAME_drift or NAME_stuck); 2 = the deciding capture hit the denylist.
+#   NAME_drift or NAME_stuck).
 confirm_option(){
-  local name="$1" want="$2" still="${3:-}" deny="${4:-}" p d="" expect="" moves=0
+  local name="$1" want="$2" still="${3:-}" p d="" expect="" moves=0
   while :; do
     p="$(pane_j)"
     if ! menu_read "$p" "$want"; then
       logev WARN "${name}_unread" "menu not readable ($M_WHY) -> no key sent"; return 1
-    fi
-    if [ "$deny" = deny ]; then
-      if deny_hit "$p"; then
-        logev WARN "${name}_changed" "the screen now shows a catastrophic-looking command -> not confirming"; return 2
-      fi
-      if [ -z "$M_TOP" ] || grep -qiE "$COLLAPSE_RE" <<<"$M_FRAME"; then
-        logev WARN "${name}_partial" "the request is not on screen in full -> not confirming"; return 1
-      fi
     fi
     d=$(( M_WL - M_HL ))
     if [ -n "$expect" ] && [ "$d" != "$expect" ]; then
@@ -534,10 +492,8 @@ kill_resume(){ # kill_resume [reason]
   logev WARN kill_resume "restarting (reason=$reason, oldpid=${P:-none})"
   [ -n "$P" ] && kill -TERM "$P"
   sleep 12
-  # Only answer the trust-folder prompt that --resume shows. Do NOT blind-press a
-  # gate: a resumed frame can re-render a (possibly catastrophic) permission menu,
-  # and pressing 1 would auto-approve it WITHOUT consulting the denylist. Anything
-  # else is left for the next cycle's settle/hold logic (which runs MUTATION_RE).
+  # Only answer the trust-folder prompt that --resume shows. A resumed frame can
+  # re-render a permission gate; like every gate it gets no key.
   if trust_prompt "$(pane_j)"; then
     confirm_option trust "$OPT_TRUST_RE" 'trust this folder' \
       && logev INFO trust "accepted trust-folder prompt after resume (verified: prompt gone)"
@@ -878,9 +834,8 @@ if ! tmux has-session -t "$SESSION" 2>/dev/null; then
   fi
 fi
 
-# 2/3. Settle prompts: the trust prompt, routine gates. (skip in --status)
+# 2/3. Settle the trust prompt. (skip in --status)
 if [ "$RO" != "--status" ]; then
-  _expanded=0
   for _ in 1 2 3 4; do
     p="$(pane_j)"
     if trust_prompt "$p"; then
@@ -896,27 +851,12 @@ if [ "$RO" != "--status" ]; then
       say "----- pane -----"; pane | tail -18
       exit 0
     fi
-    gate_assess "$p"
-    if [ "$G_STATE" = collapsed ] && [ "$_expanded" = 0 ]; then
-      # expand once so the denylist sees the whole request, then assess again
-      logev INFO gate_expand "collapsed content at gate -> Ctrl+O before deciding"
-      tmux send-keys -t "$SESSION" C-o; sleep 1; _expanded=1; continue
-    fi
-    [ "$G_STATE" = routine ] || break
-    if [ "$APPROVE" != pane ]; then
-      say "a routine permission gate is waiting (FLIGHT_APPROVE=$APPROVE: the watchdog answers none; approve it from the app)"
-      break
-    fi
-    say "routine gate (bash/edit/write) -> approving (this time)"
-    if confirm_option gate "$OPT_YES_RE" "" deny; then
-      logev INFO gate_approve "routine permission gate approved (whole request on screen, highlight on 1. Yes)"; continue
-    fi
-    break                                     # unreadable, or it changed under us: no Enter; held below
+    break
   done
 fi
 
-# 4. A gate the watchdog will not answer -> report, never approve. Decided on one
-#    capture, on the gate's own request (not on words elsewhere on screen).
+# 4. A permission gate -> report, never answer. Nothing below may act on a session
+#    that is sitting on one: a restart would throw the pending request away.
 p="$(pane_j)"; gate_assess "$p"
 if [ "$G_STATE" = catastrophic ]; then
   logev WARN mutation_hold "catastrophic-looking permission gate held for human"
@@ -927,11 +867,11 @@ if [ "$G_STATE" = catastrophic ]; then
   say "----- pane -----"; pane | tail -18
   exit 0
 fi
-if [ "$G_STATE" = partial ] || [ "$G_STATE" = collapsed ] || [ "$G_STATE" = unclear ]; then
-  logev WARN gate_hold "permission gate not answered: $G_WHY"
-  alert gate default "flight: a permission gate needs you" "A permission gate is waiting that the watchdog could not read in full, so it did not answer it. Approve or deny from claude.ai, or attach to the tmux session."
+if [ "$G_STATE" = waiting ]; then
+  logev WARN gate_hold "a permission gate is waiting for a person"
+  alert gate default "flight: a permission gate needs you" "A permission gate is waiting. Approve or deny from claude.ai, or attach to the tmux session."
   say ""
-  say ">>> ACTION NEEDED: a permission gate is waiting and was NOT answered ($G_WHY)."
+  say ">>> ACTION NEEDED: a permission gate is waiting (the watchdog answers none)."
   say ">>> Approve or deny from the app, or attach and answer it:  tmux attach -t $SESSION"
   say "----- pane -----"; pane | tail -18
   exit 0

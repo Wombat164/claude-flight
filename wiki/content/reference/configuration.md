@@ -68,13 +68,11 @@ Alerts are off by default. Bodies are generic on purpose.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `FLIGHT_APPROVE` | `off` | who answers a routine permission gate. `off`: nobody but you. `pane`: the watchdog, by reading the screen ([How it answers a menu](../explanation/menu-model)). Off by default since 0.3.0; use Claude Code's auto mode and permission rules instead |
-| `FLIGHT_RULE_RE` | a run of line-drawing characters | the rule line that opens a dialog; a gate without one above its menu is not answered |
 | `FLIGHT_WAITING_RE` | a line starting with `Waiting` | the wedged status line |
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `FLIGHT_MUTATION_EXTRA` | none | extra EREs OR'd into the catastrophic denylist |
+| `FLIGHT_MUTATION_EXTRA` | none | extra EREs OR'd into the catastrophic denylist, which marks a waiting gate as urgent |
 | `FLIGHT_DENYLIST_FILE` | none | file of EREs, one per line, also OR'd in |
 
 Built-in denylist entries are **defaults, not a complete list**. Yours will

@@ -56,26 +56,22 @@ One line per event in `$FLIGHT_LOG`, with a severity and a stable key.
 
 | Key | When |
 |---|---|
-| `mutation_hold` | a gate matched the catastrophic denylist; held for a human |
+| `mutation_hold` | a permission gate that matches the catastrophic denylist is waiting; urgent alert, no key |
 | `auth_hold` | auth, credential or billing failure |
 | `auth_skip` | auth check skipped |
 | `outage_hold` | the API is unreachable; a restart would not help |
 | `crashloop` | the wrapper is respawning a dying process |
-| `trust_unread`, `gate_unread` | the menu could not be read by the rules; no key sent (the line says why) |
-| `trust_drift`, `gate_drift` | a move key did not move the highlight one line closer; no Enter sent |
+| `trust_unread` | the menu could not be read by the rules; no key sent (the line says why) |
+| `trust_drift` | a move key did not move the highlight one line closer; no Enter sent |
 | `trust_stuck` | Enter was sent on the highlighted "Yes" but the prompt is still there |
-| `gate_changed` | the capture that would have been confirmed shows a denylisted command; not confirmed |
-| `gate_partial` | the request was no longer on screen in full at the moment of confirming; not confirmed |
-| `gate_hold` | a gate was not answered: its top is off screen, part is folded away, or its menu is unclear |
+| `gate_hold` | a permission gate is waiting for you; alert, no key |
 | `state_write` | a restart or relaunch could not be recorded (disk full?); not done blind |
 | `rc_pending` | restarted, but Remote Control shows no connection yet; the next run looks again |
 
-**Gates and pin**
+**Pin and alerts**
 
 | Key | When |
 |---|---|
-| `gate_approve` | approved a routine permission gate, with the highlight read on "1. Yes" |
-| `gate_expand` | expanded a collapsed gate before deciding |
 | `resume_missing` | no resume-pin; a restart would start blank |
 | `resume_repin` | adopted a live session id from the hook sentinel |
 | `alert` | a notification was sent |

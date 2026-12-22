@@ -121,7 +121,7 @@ run(){ # run NAME ; uses FIX_* from caller env; sets OUT + ACTIONS file
   [ -d "$TMP/seed.$1" ] && cp -r "$TMP/seed.$1" "$st"
   OUT="$(FLIGHT_CONF=/dev/null FLIGHT_STATE_DIR="$st" FLIGHT_SETTINGS=/nonexistent \
         FLIGHT_RESUME_FILE="$st/resume-pin" \
-        FLIGHT_RC_LABEL=flight FLIGHT_SESSION=flight IS_MAC=0 FLIGHT_APPROVE="${FIX_APPROVE-pane}" \
+        FLIGHT_RC_LABEL=flight FLIGHT_SESSION=flight IS_MAC=0 \
         PATH="$S:$PATH" bash "$DOC" 2>&1)"
 }
 acted(){ grep -q "$1" "$ACTIONS" 2>/dev/null; }   # an action was recorded
@@ -137,14 +137,18 @@ ESTAB 0 0 1.2.3.4:56 5.6.7.8:443 users:(("claude",pid=4242,fd=2))'
 echo "== integration: the decision if-ladder against fixtures =="
 
 FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run healthy
-if ! acted 'kill ' && ! acted ' Enter$'; then ok "healthy idle -> no kill / no approve"; else no "healthy idle -> unexpected action"; fi
+if ! acted 'kill ' && ! acted ' Enter$'; then ok "healthy idle -> no kill / no key"; else no "healthy idle -> unexpected action"; fi
 grep -q 'flight: ALIVE' <<<"$OUT" && ok "healthy -> reports ALIVE" || no "healthy -> ALIVE missing"
 
 FIX_PANE="$P_ROUT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run routine
-acted 'flight Enter$' && ! acted ' 1 ' && ok "routine gate -> approved (Enter on the highlighted 1. Yes, no blind digit)" || no "routine gate -> not approved that way"
+! acted 'send-keys' && ok "routine gate -> no key, ever" || no "routine gate -> keys sent: $(tr '\n' ';' < "$ACTIONS")"
+grep -q 'gate_hold' "$TMP/state.routine/flight-doctor.log" 2>/dev/null && grep -q 'ACTION NEEDED' <<<"$OUT" && ! grep -q 'MUTATION' <<<"$OUT" && ok "routine gate -> held and reported, not as a mutation" || no "routine gate -> not reported"
+# A gate with the channel down: a restart would throw the pending request away.
+FIX_PANE="$P_ROUT" FIX_SS="" FIX_CURL=200 FIX_AUTH=true run gatenorc
+! acted 'kill ' && ! acted 'send-keys' && ok "gate waiting + RC down -> no restart behind it, no key" || no "gate + RC down -> $(tr '\n' ';' < "$ACTIONS")"
 
 FIX_PANE="$P_MUT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run mutation
-acted ' Enter$' && no "mutation gate -> MUST NOT approve" || ok "mutation gate -> not approved"
+acted 'send-keys' && no "mutation gate -> MUST get no key" || ok "mutation gate -> no key"
 grep -qiE 'ACTION NEEDED|MUTATION' <<<"$OUT" && ok "mutation gate -> held for human" || no "mutation gate -> not held"
 
 FIX_PANE="$P_AUTH" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=false run authfail
@@ -158,18 +162,10 @@ grep -q 'NOT connected yet' <<<"$OUT" && ! grep -q 're-established' <<<"$OUT" &&
 FIX_PANE="$P_IDLE" FIX_SS="" FIX_CURL=000 FIX_AUTH=true run outage
 acted 'kill ' && no "outage (0 conns, API down) -> MUST NOT restart" || ok "outage -> restart refused"
 
-# collapsed gate (command hidden behind "ctrl+o to expand"): must Ctrl+O + re-read
+# collapsed gate (command hidden behind "ctrl+o to expand"): no key either, not even Ctrl+O
 P_COL="$TMP/p_col";     printf '%s\n' "────────────────────────" " Bash command" " ... +5 lines (ctrl+o to expand)" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_COL"
-P_COL_OK="$TMP/p_col_ok"; printf '%s\n' "────────────────────────" " Bash command" "   ls /tmp" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_COL_OK"
-P_COL_BAD="$TMP/p_col_bad"; printf '%s\n' "────────────────────────" " Bash command" "   rm -rf /etc" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_COL_BAD"
-
-FIX_PANE="$P_COL" FIX_PANE_EXPANDED="$P_COL_OK" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run colok
-acted ' C-o' && ok "collapsed gate -> Ctrl+O sent (expand before deciding)" || no "collapsed gate -> not expanded"
-acted 'flight Enter$' && ok "collapsed+benign -> approved after expand" || no "collapsed+benign -> not approved"
-
-FIX_PANE="$P_COL" FIX_PANE_EXPANDED="$P_COL_BAD" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run colbad
-acted ' C-o' && ok "collapsed gate -> Ctrl+O sent (bad)" || no "collapsed bad -> not expanded"
-acted ' Enter$' && no "collapsed-hidden rm -rf -> MUST NOT approve" || ok "collapsed-hidden rm -rf -> HELD (denylist saw it after expand)"
+FIX_PANE="$P_COL" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run collapsed
+! acted 'send-keys' && grep -q 'ACTION NEEDED' <<<"$OUT" && ok "collapsed gate -> no key, reported" || no "collapsed gate -> $(tr '\n' ';' < "$ACTIONS")"
 
 # cold relaunch: session missing -> launch must detach the tmux server into its
 # own scope (the 2026-07 cgroup-reap loop), then the run continues to ALIVE.
@@ -272,19 +268,17 @@ grep -q 'lock_stale' "$TMP/state.lockstale/flight-doctor.log" 2>/dev/null && ok 
 
 [ "$(grep -c 'new-session -d -s "$SESSION" "$LAUNCHER".* 9>&-' "$DOC")" = 2 ] && ok "both launch paths close the lock handle (9>&-)" || no "a launch path keeps the lock handle open"
 
-# ---- red team: what the watchdog cannot see, it does not approve ----------------
+# ---- red team: every gate is reported, however it is drawn; none gets a key ------
 R="────────────────────────"
-# The top of the request scrolled off (no rule line above the menu): the dangerous
-# part may be up there. Not answered, and said so.
+# The top of the request scrolled off (no rule line above the menu).
 P_SCROLL="$TMP/p_scroll"; printf '%s\n' "   echo step 28 && \\" "   echo step 29 && \\" "   echo step 30" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_SCROLL"
 FIX_PANE="$P_SCROLL" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run scrolled
-! acted ' Enter$' && ok "gate whose top is off screen -> NOT approved" || no "gate with its top off screen -> approved"
-grep -q 'gate_hold' "$TMP/state.scrolled/flight-doctor.log" 2>/dev/null && grep -q 'NOT answered' <<<"$OUT" && ok "gate whose top is off screen -> held and reported" || no "partial gate -> not reported"
+! acted 'send-keys' && grep -q 'gate_hold' "$TMP/state.scrolled/flight-doctor.log" 2>/dev/null && grep -q 'ACTION NEEDED' <<<"$OUT" && ok "gate whose top is off screen -> no key, reported" || no "partial gate -> key sent or not reported"
 
 # A dangerous command wrapped by the TUI over two rows: no single row matches.
 P_SPLIT="$TMP/p_split"; printf '%s\n' "$R" " Bash command" "   cd /srv/app && make build && sudo rm -rf" "   /etc && echo done" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_SPLIT"
 FIX_PANE="$P_SPLIT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run splitrow
-! acted ' Enter$' && grep -qiE 'MUTATION' <<<"$OUT" && ok "dangerous command split over two rows -> held" || no "split-row command -> not held: $(tr '\n' ';' < "$ACTIONS")"
+! acted 'send-keys' && grep -qiE 'MUTATION' <<<"$OUT" && ok "dangerous command split over two rows -> held" || no "split-row command -> not held: $(tr '\n' ';' < "$ACTIONS")"
 
 # Words on screen are not a prompt: the trust phrase, a gate-looking line and a
 # denylisted command in a file being read, above the composer. No hold, no key.
@@ -300,14 +294,6 @@ P_WAITL="$TMP/p_waitl"; printf '%s\n' "  Bash(make test)" "  Waiting…" "" > "$
 FIX_PANE="$P_WAITL" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run waitstatus
 acted 'kill ' && ok "'Waiting' status line, frozen, no child -> still healed (kill+resume)" || no "wedged status line -> no longer healed"
 
-# The default (FLIGHT_APPROVE unset) and off: the watchdog answers no permission gate.
-FIX_APPROVE="" FIX_PANE="$P_ROUT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run approvedefault
-! acted 'send-keys' && ok "default (FLIGHT_APPROVE unset) -> a routine gate gets no key" || no "default -> keys sent: $(tr '\n' ';' < "$ACTIONS")"
-FIX_APPROVE="" FIX_PANE="$P_MUT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run approvedefaultmut
-grep -qiE 'MUTATION' <<<"$OUT" && ok "default -> a catastrophic gate is still reported" || no "default -> catastrophic gate not reported"
-FIX_APPROVE=off FIX_PANE="$P_ROUT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run approveoff
-! acted 'send-keys' && ok "FLIGHT_APPROVE=off -> a routine gate gets no key" || no "FLIGHT_APPROVE=off -> keys sent: $(tr '\n' ';' < "$ACTIONS")"
-
 # The name in another process's command line (a log tail) is not a watchdog.
 FIX_FLOCK_FAIL=1 FIX_OTHER_DOCTOR=1 FIX_COMM=tail FIX_PANE="$P_IDLE" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run lockname
 grep -q 'lock_leaked' "$TMP/state.lockname/flight-doctor.log" 2>/dev/null && ok "leaked lock + a process that only carries the name -> still retired" || no "a log tail was taken for another watchdog"
@@ -321,12 +307,12 @@ FIX_PANE="$P_WAITB" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run waitbullet
 # A line of dashes inside the request (a heredoc) must not hide the command above it.
 P_DASH="$TMP/p_dash"; printf '%s\n' "$R" " Bash command" "   sudo rm -rf /etc" "   cat > notes.md <<EOF" "   ----------" "   EOF" "" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_DASH"
 FIX_PANE="$P_DASH" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run dashline
-! acted ' Enter$' && grep -qiE 'MUTATION' <<<"$OUT" && ok "dash line inside the request -> the command above it is still seen, held" || no "dash line hid the command: $(tr '\n' ';' < "$ACTIONS")"
+! acted 'send-keys' && grep -qiE 'MUTATION' <<<"$OUT" && ok "dash line inside the request -> the command above it is still seen, held" || no "dash line hid the command: $(tr '\n' ';' < "$ACTIONS")"
 
 # A backslash line continuation between the command and its target.
 P_CONT="$TMP/p_cont"; printf '%s\n' "$R" " Bash command" "   sudo rm -rf \\" "     /etc" " Do you want to proceed?" " ❯ 1. Yes" "   2. No" > "$P_CONT"
 FIX_PANE="$P_CONT" FIX_SS="$SS2" FIX_CURL=200 FIX_AUTH=true run continuation
-! acted ' Enter$' && grep -qiE 'MUTATION' <<<"$OUT" && ok "backslash line continuation -> held" || no "line continuation slipped past: $(tr '\n' ';' < "$ACTIONS")"
+! acted 'send-keys' && grep -qiE 'MUTATION' <<<"$OUT" && ok "backslash line continuation -> held" || no "line continuation slipped past: $(tr '\n' ';' < "$ACTIONS")"
 
 # The lock names its owner. A live owner keeps it, whatever it is called; a dead one leaked it.
 mkdir -p "$TMP/seed.lockowner"; echo "$$" > "$TMP/seed.lockowner/doctor.lock.pid"

@@ -33,8 +33,8 @@
 > auto mode. This project used to do those from the outside. What is left is
 > the part a headless box still needs: start the session, notice when it has
 > become unreachable, restart it when that helps, and tell you when it does not.
-> Answering permission prompts by reading the screen is **off by default** and
-> will be removed; see [SECURITY.md](SECURITY.md) before you turn it on.
+> It no longer answers permission prompts; it tells you one is waiting. Set up
+> Claude Code's own permission rules for an unattended session.
 
 **FLIGHT** (*Failsafe Liveness & Idle Guardian for Headless Terminals*) is a
 persistent, remote-controllable **Claude Code** session you leave running on an
@@ -135,8 +135,8 @@ flight-doctor's narrow, genuinely-different surface:
   supervisor sees a healthy process and does nothing.
 - it **declines to restart** when a restart cannot help (API outage, expired
   credential) instead of thrashing. This is the inverse of "always restart".
-- it **answers a semantic UI prompt** (the permission gate), approving routine
-  and holding catastrophic.
+- it **reports a session that is alive but waiting for you** (a permission
+  gate), with a louder alert when the request looks destructive.
 
 If all you need is "restart the process when it dies," use systemd. In fact
 flight-doctor runs *under* a systemd timer. It is the supervisor for the failures
@@ -145,17 +145,15 @@ a supervisor cannot see.
 ### Related projects
 
 Other tools overlap on pieces of this; none combine them. claude-flight is the
-union of *keep the session alive* + *denylist-gated auto-approve* + *detect a
-dropped channel* and *alert*, a combination none of these ship.
+union of *keep the session alive*, *detect a dropped channel*, *know when a
+restart will not help* and *alert*, a combination none of these ship.
 
 - **[gpayne9/claude-always-on](https://github.com/gpayne9/claude-always-on)**:
   closest: self-healing remote-control sessions via a tmux restart loop + health
-  monitor + backoff. No semantic auto-approve, no catastrophic denylist, no
-  websocket-drop detection (macOS-focused).
-- **[claude-yolo](https://github.com/claude-yolo/claude-yolo)**: the same
-  `capture-pane` + `send-keys` auto-approve mechanism, but **no denylist**: it
-  approves every prompt, destructive ones included. The unsafe baseline this
-  improves on.
+  monitor + backoff. No websocket-drop detection (macOS-focused).
+- **[claude-yolo](https://github.com/claude-yolo/claude-yolo)**: approves every
+  prompt with `capture-pane` + `send-keys`, destructive ones included. This
+  project did a guarded form of that up to 0.2.0 and removed it.
 - **[mixpeek/amux](https://github.com/mixpeek/amux)**: fleet multiplexer that
   restarts sessions and unblocks stuck prompts by type; an orchestration tool, no
   safety denylist.
@@ -166,9 +164,8 @@ dropped channel* and *alert*, a combination none of these ship.
   gates + `harness:doctor`/`harness:resume` + an event journal; a build-time
   orchestrator, not a session watchdog (naming lineage for "doctor").
 - **[Anthropic Auto Mode](https://www.anthropic.com/engineering/claude-code-auto-mode)**
-  is the official safety analogue,: a model classifier + circuit breaker + hard
-  denylist. claude-flight is the deterministic, terminal-level version that works
-  on the Remote Control TUI where the classifier is not in the loop.
+  decides permissions from the command itself, with a classifier and a hard
+  denylist. Use it, or permission rules, for that part; this tool does not do it.
 
 Why it exists: Claude Code's Remote Control silently drops and does not self-heal,
 and the trust prompt blocks unattended start (Claude Code issues
@@ -188,7 +185,7 @@ is the watchdog the official feature lacks.
 | API reachable? | one `curl` to the API (any HTTP status = up; only a timeout/000 = down) | distinguishes an idle drop (restart helps) from an outage (restart thrashes) |
 | Which process to act on | `pgrep -f "claude --remote-control <name>"` filtered by `comm=claude` | a bare cmdline match can hit an editor/grep/this script; the comm filter prevents killing the wrong pid |
 | Wedged / stalled | no child process + flat CPU + frozen pane frame over a short interval | only acts when genuinely stuck, not merely slow |
-| Catastrophic command at a gate | the denylist over the gate's own request, read row by row and with its rows joined | a command wrapped over two rows matches no single row |
+| Catastrophic command at a gate | the denylist over the screen, read row by row and with its rows joined | a command wrapped over two rows matches no single row |
 
 ### Recovery state machine (in order, first match wins)
 
@@ -197,8 +194,8 @@ is the watchdog the official feature lacks.
 2. **Session missing** -> relaunch, detached into its own scope. Counted toward
    the breaker; at the cap it stops relaunching and escalates once.
 3. **Trust prompt** -> answered by reading which option is highlighted, or held.
-4. **Routine permission gate** -> left to you (answered only with `FLIGHT_APPROVE=pane`).
-5. **Catastrophic gate** (denylist) -> HOLD, alert, never auto-approve.
+4. **Permission gate that matches the denylist** -> HOLD, urgent alert. No key.
+5. **Any other permission gate** -> HOLD, alert. No key.
 6. **Auth / credential / billing failure** -> HOLD, alert. A restart cannot fix
    an expired credential.
 7. **Inner crash loop** (the launcher respawning a dying process) -> HOLD, alert,
@@ -209,7 +206,7 @@ is the watchdog the official feature lacks.
 10. **RC websocket dropped while idle** -> kill + resume, guarded by the outage
     probe and the flap breaker.
 
-Steps 1, 5, 6 and 7 are *refusals to act*, and that is the point. Half of what
+Steps 1 and 4 to 7 are *refusals to act*, and that is the point. Half of what
 this does is decline to restart into a wall.
 
 Every kill+resume and every relaunch is gated by:
@@ -220,12 +217,8 @@ Every kill+resume and every relaunch is gated by:
 
 ### Safety model
 
-By default the watchdog answers **no** permission gate. It reports one that
-matches the catastrophic denylist, so you know a dangerous request is waiting.
-With `FLIGHT_APPROVE=pane` it also answers routine gates by reading the screen
-([how](wiki/content/explanation/menu-model.md)); that mode approved requests it
-could not fully see until an independent review, and it is kept only for
-setups that cannot use Claude Code's own permission rules. The denylist (`MUTATION_RE`) covers
+The watchdog answers **no** permission gate. It alerts you that one is waiting,
+urgently when it matches the catastrophic denylist. The denylist (`MUTATION_RE`) covers
 system-root `rm -rf`, load-bearing home dirs (`.ssh`, repos, config), cluster
 teardown (k3s/cilium/helm/`kubectl delete namespace|node|pv|pvc`), host power,
 disk/filesystem ops, network-lockout (`ufw`/`iptables`/`nft`), cloud-infra
@@ -234,7 +227,7 @@ root, data-loss git (`reset --hard`, `clean -f`, `push`), pipe-to-shell remote
 execution, IaC `destroy`, and package purges. Tune it to your environment without
 editing the script: add ERE patterns to `~/.config/flight-denylist` (one per
 line), or set `FLIGHT_MUTATION_EXTRA`. Both are OR'd into the built-in list. It is a
-denylist, so review the gaps before trusting it unattended.
+list, never complete: a normal alert does not mean a harmless request.
 
 ## Logging and lifecycle
 
@@ -259,7 +252,7 @@ Example excerpt (sanitized):
 ## Alerting (optional)
 
 Critical events can post to an [ntfy](https://ntfy.sh) topic for a phone push:
-`relaunch`, `mutation_hold`, `auth_hold`, `outage_hold`, `crashloop`, `reboot`,
+`relaunch`, `gate_hold`, `mutation_hold`, `auth_hold`, `outage_hold`, `crashloop`, `reboot`,
 and the two breaker escalations `flap` and `relaunch_flap`.
 
 Alerts are **off by default**. Set `FLIGHT_NTFY_URL` to enable them. They are
@@ -277,11 +270,11 @@ Pick the row that matches where you're running this. **Egress restriction and
 keeping the Remote Control URL secret apply to every row.** They cost nothing
 and contain a hijacked or prompt-injected agent regardless of privilege.
 
-| Profile | You're running on... | Run as | Credentials | Auto-approve |
+| Profile | You're running on... | Run as | Credentials | Permissions (Claude Code's own rules) |
 |---|---|---|---|---|
-| **Personal dev box** | a single-user host you own and administer | yourself / a privileged user, since it *is* your remote dev box | your normal ones (you accept the reach) | tune `MUTATION_RE` to your stack, or hand-run `flight-doctor` |
-| **Shared / sensitive host** | a multi-user box, or one holding prod secrets, others' data, or a pivot to other systems | a **dedicated unprivileged user** (no blanket sudo, no `docker`/`wheel` group) | **scoped**: K8s `Role` not cluster-admin, project-scoped cloud token, read-only secret tokens | denylist + hold more than default; alert on holds; review the event log |
-| **Throwaway sandbox** | a disposable VM you rebuild freely, nothing valuable on it | whatever is convenient | none / minimal | full auto is fine |
+| **Personal dev box** | a single-user host you own and administer | yourself / a privileged user, since it *is* your remote dev box | your normal ones (you accept the reach) | allow what your work needs; add your own destructive commands to the denylist so those gates alert urgently |
+| **Shared / sensitive host** | a multi-user box, or one holding prod secrets, others' data, or a pivot to other systems | a **dedicated unprivileged user** (no blanket sudo, no `docker`/`wheel` group) | **scoped**: K8s `Role` not cluster-admin, project-scoped cloud token, read-only secret tokens | allow little; alert on holds; review the event log |
+| **Throwaway sandbox** | a disposable VM you rebuild freely, nothing valuable on it | whatever is convenient | none / minimal | allow freely |
 
 Reasoning and the full threat model are in [SECURITY.md](SECURITY.md).
 
@@ -400,7 +393,7 @@ guarantees.
 
 **Integration.** Drives the entire decision if-ladder against stub
 `tmux`/`pgrep`/`ss`/`curl`/`claude` and recorded pane fixtures, asserting the
-*decision*: approve routine gate, hold mutation gate, hold auth, restart on RC
+*decision*: no key to any permission gate, an urgent alert for a destructive one, hold auth, restart on RC
 drop, refuse restart on outage, relaunch from cold via a scope, trip the
 relaunch breaker, detect a crash loop, detect a reboot. This is the coverage the
 unit suite cannot reach.
@@ -418,13 +411,10 @@ quietly return.
 
 ## Security considerations
 
-- This watchdog can drive a privileged session and auto-approves non-denylisted
-  commands. **Review `MUTATION_RE` against your environment** before running it
-  unattended; a denylist is never complete.
-- The catastrophic match runs against a wrap-joined capture to resist
-  line-break evasion, but gate decisions ultimately read pane text, which can
-  contain arbitrary content. Treat auto-approval as a convenience, not a
-  security boundary.
+- The session runs what Claude Code's permission rules allow, with nobody
+  watching. This watchdog does not decide that and does not guard it.
+- Pane text can contain arbitrary content. It is used to notice prompts and to
+  choose how loud an alert is, never to approve a command.
 - ntfy topics are shared bearer capabilities (read + inject). Use an
   authenticated or self-hosted instance for anything sensitive; keep alert
   bodies generic (this tool does).

@@ -27,14 +27,10 @@ nothing about either. Both are fixed, and both now have a test that can fail.
   ten minutes is an error and an alert (`lock_stale`).
 - A trust prompt that cannot be answered is held for a person. Before, the run
   went on and could restart the session sitting on it.
-- A permission gate is answered only when its whole request is on screen. A long
-  request whose dangerous first line had scrolled off was approved on the
-  visible rest; a command wrapped over two rows matched no denylist pattern.
-  Such a gate is now held and reported (`gate_hold`), and the denylist reads the
-  request with its rows joined.
 - Denylist: `git -C dir push`, `kubectl delete` of anything but a named pod,
   `terraform apply -destroy`, `rm -r` of any top-level path or data mount, and
-  `find / -delete` were approved.
+  `find / -delete` were not on it. It reads a request row by row and with its
+  rows joined, so a command wrapped over two rows is seen.
 - Words on screen are no longer a prompt. Reading this project's own source in
   the session (the trust phrase, a gate-looking line, a denylisted command)
   stopped every run at a false hold with a false alert.
@@ -65,15 +61,18 @@ nothing about either. Both are fixed, and both now have a test that can fail.
 
 ### Changed
 
-- **Breaking: the watchdog answers no permission gate by default.** Set
-  `FLIGHT_APPROVE=pane` to get the old behaviour. Claude Code's auto mode and
-  permission rules decide from the command itself; a tool that reads a screen
-  cannot, and an independent review showed where that fails. The screen-reading
-  approval will be removed in a later release.
+- **Breaking: the watchdog no longer answers permission gates.** It sends them
+  no key; a waiting gate is held, logged (`gate_hold`) and alerted, and one that
+  matches the denylist is alerted with high priority (`mutation_hold`). Claude
+  Code's auto mode and permission rules decide from the command itself; a tool
+  that reads a screen cannot, and two independent reviews got requests approved
+  that the screen did not fully show. **Before you upgrade**, set up those
+  permission rules: a session that relied on the watchdog's approval will stop
+  at its first gate.
 - The project is now described as what is left for it to do: keep a headless
   Remote Control session reachable and tell you when it is not.
-- A routine gate is approved with one Enter on the highlighted "1. Yes", no
-  digit. The hold message no longer suggests `send-keys '1' Enter`.
+- The denylist (`FLIGHT_MUTATION_EXTRA`, `FLIGHT_DENYLIST_FILE`) now only decides
+  how urgent the alert is. The hold message no longer suggests `send-keys`.
 
 ## [0.2.0] - 2026-07-28
 

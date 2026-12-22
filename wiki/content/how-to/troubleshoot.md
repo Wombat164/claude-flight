@@ -82,10 +82,12 @@ v0.2.0 it corroborates against process age: a real loop means the inner process
 is gone or freshly started. Tune with `FLIGHT_CRASHLOOP_YOUNG_SECS` (default
 90s). If your host's `ps` has no `etimes`, the check fails open.
 
-## A gate is stuck and it will not approve it
+## A permission gate is waiting and nothing answers it
 
-By design, if the command matches the catastrophic denylist. Look for
-`mutation_hold` in the log, read the pending command, and decide yourself:
+By design: since 0.3.0 the watchdog answers no permission gate. Look for
+`gate_hold` or `mutation_hold` in the log, read the pending command, and decide
+yourself, in the app or here. If the same harmless request keeps stopping the
+session, allow it in Claude Code's permission rules.
 
 ```bash
 tmux attach -t flight

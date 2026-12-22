@@ -10,7 +10,7 @@ That part is fuzzed.
 ## What is fuzzed
 
 `bin/flight-doctor.fuzz.test.sh` runs the menu model (how the watchdog answers
-the trust prompt and a routine permission gate) against a simulated terminal
+the trust prompt, the only one it answers) against a simulated terminal
 that misbehaves on purpose:
 
 - layouts: numbered or not, boxed or not, either selector mark, the wanted
@@ -18,16 +18,16 @@ that misbehaves on purpose:
 - keys that are ignored, that jump two lines, that wrap around
 - a highlight that disappears, or two of them
 - a menu that is reordered or replaced after the first key
-- a dangerous command that appears on screen between two keys
-- menu-looking text inside the command being asked about
-- a request whose top has scrolled off the screen
-- a dangerous command wrapped over two rows, at a word or inside one
+- menu-looking text printed above the real menu
+- permission gates: plain, with their top off screen, with a dangerous command
+  wrapped over two rows at a word or inside one
 - screens of garbage, including regex and shell metacharacters
 
 It checks properties, not examples: only Down, Up and Enter are ever sent; at
 most one Enter; that Enter lands on the wanted option as the simulator knows it,
-never while a dangerous command is on screen or the top of the request is not; success is reported only after
-it; and a well-behaved menu is answered. The rules are in
+success is reported only after
+it; a permission gate gets no key at all, and a dangerous one is marked urgent;
+and a well-behaved menu is answered. The rules are in
 [the menu model](wiki/content/explanation/menu-model.md).
 
 ## Running it
@@ -48,7 +48,7 @@ before release by requiring the menu to be the last thing on screen.
 
 ## What is not fuzzed
 
-The denylist of catastrophic commands. It is a list of patterns, and a list is
-never complete; see [SECURITY.md](SECURITY.md). The simulated terminal is also
+The denylist of catastrophic commands, which decides how urgent an alert is. It
+is a list of patterns, and a list is never complete; see [SECURITY.md](SECURITY.md). The simulated terminal is also
 not Claude Code: `bin/flight-doctor.live-claude.test.sh` is the check against
 the real thing.

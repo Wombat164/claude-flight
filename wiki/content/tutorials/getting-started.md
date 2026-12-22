@@ -6,7 +6,8 @@ By the end of this you will have a session that survives you killing it.
 
 Read
 [SECURITY.md](https://github.com/Wombat164/claude-flight/blob/main/SECURITY.md)
-first. This tool auto-approves commands. Use a host you can afford to break.
+first. The session runs unattended with whatever Claude Code's permission rules
+allow. Use a host you can afford to break.
 
 ## 1. Requirements
 

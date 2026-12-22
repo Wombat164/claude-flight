@@ -250,7 +250,7 @@ PANE_FIXTURE="Thinking... (3s . 500 tokens)";               is "500 tokens -> 50
 PANE_FIXTURE="no spinner here";                             is "no tokens -> 0"          "$(spinner_tokens)" "0"
 unset -f pane; rm -f "$HOOK_DIR/gate.pending"
 
-echo "== gate_confirmed (two-signal auto-approve) =="
+echo "== gate_confirmed (two-signal gate detection) =="
 rm -f "$HOOK_DIR/gate.pending"
 yes gate_confirmed " Do you want to proceed?
  ❯ 1. Yes
